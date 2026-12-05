@@ -11,17 +11,19 @@ const KB_DATA = require('../src/data/kb_data.js');
 const { toScaled, formatScaled, evaluateScenario, calcImportTaxesAdValorem, searchTariffCatalog, evaluateBatchRows, parseCsvText } = Engine;
 
 let passed = 0;
+let failed = 0;
 function test(name, fn) {
   try {
     fn();
     passed++;
     console.log(`  ✓ ${name}`);
   } catch (err) {
+    failed++;
     console.error(`  ✗ ${name}`);
-    console.error(err);
-    process.exit(1);
+    console.error(`    ${err.message}`);
   }
 }
+process.on('exit', () => { if (failed) { console.error(`\n${failed} 项未通过。`); process.exitCode = 1; } });
 
 console.log('=== 开始运行海南自贸港 T001 测算引擎全量自动化校验 ===\n');
 
@@ -52,7 +54,7 @@ test('官方练习表 P3：牛肉干差 0.01 万 (35.6 / 0 / 46.27) -> 29.9719% 
   assert.strictEqual(res.verdict.status, 'RATIO_FAIL');
 });
 
-test('严禁先舍入极限临界测试：29.999% 即使显示 30.00% 也必须严格判不达标', () => {
+test('严禁先舍入极限临界测试：29.999% 判不达标，显示向下取为 29.99%，不显示成 30.00%', () => {
   const res = evaluateScenario({
     unitMode: 'yuan',
     importItems: [{ name: '测试料件', amount: '100000', dutyRate: '10', vatRate: '13', consRate: '0' }],
@@ -61,7 +63,7 @@ test('严禁先舍入极限临界测试：29.999% 即使显示 30.00% 也必须�
     compliance: { isEncouraged: true, isFiledAndErp: true, isSubstantialProcessing: true, isFourMeasures: false, isInfoComplete: true }
   }, KB_DATA);
   assert.strictEqual(res.ratio.qualified, false);
-  assert.strictEqual(res.ratio.displayPctStr, '30.00%');
+  assert.strictEqual(res.ratio.displayPctStr, '29.99%');
   assert.strictEqual(res.ratio.rawRatioPctStr, '29.9990%');
   assert.strictEqual(formatScaled(res.gaps.priceGap, 2), '1.00');
 });
@@ -259,6 +261,87 @@ test('批量 CSV 缺少 filed（已备案）列时，备案条件为“待确认
   const filing = res.compliance.checks.find((c) => c.id === 'filing');
   assert.strictEqual(filing.state, 'pending');
   assert.strictEqual(res.verdict.status, 'PENDING');
+});
+
+// ===== v2.2 独立审核修复：输入校验、差距可执行、显示不自相矛盾 =====
+const base = (over) => Object.assign({
+  unitMode: 'wan',
+  importItems: [{ name: '料件', amount: '35.6', dutyRate: '12', vatRate: '9' }],
+  domesticItems: [],
+  salesPrice: '46.27',
+  compliance: { isEncouraged: true, isFiledAndErp: true, isSubstantialProcessing: true, isFourMeasures: false, isInfoComplete: true }
+}, over);
+
+test('累计计算：上游进口、境内、结转价均为 0 时不出结论（INCOMPLETE）', () => {
+  const r = evaluateScenario(base({
+    importItems: [{ name: '上游料件', amount: '100', dutyRate: '10', fromUpstream: true }],
+    domesticItems: [{ name: '境内', amount: '20' }],
+    salesPrice: '30',
+    chain: { enabled: true, upstreamImport: '0', upstreamDomestic: '0', upstreamTransfer: '0' }
+  }), KB_DATA);
+  assert.strictEqual(r.verdict.status, 'INCOMPLETE');
+  assert(r.inputErrors.some((e) => /上游/.test(e)));
+});
+
+test('输入校验：无法识别的金额（“5万”）和负数不得按 0 计算，判资料不全', () => {
+  const r1 = evaluateScenario(base({ domesticItems: [{ name: '境内', amount: '5万' }], salesPrice: '50' }), KB_DATA);
+  assert.strictEqual(r1.verdict.status, 'INCOMPLETE');
+  assert(r1.inputErrors.length > 0);
+  const r2 = evaluateScenario(base({ importItems: [{ name: 'a', amount: '35.6' }, { name: 'b', amount: '-5' }], salesPrice: '42' }), KB_DATA);
+  assert.strictEqual(r2.verdict.status, 'INCOMPLETE');
+});
+
+test('输入校验：全角数字按半角识别（“５” = 5）', () => {
+  const r = evaluateScenario(base({ domesticItems: [{ name: '境内', amount: '５' }], salesPrice: '50' }), KB_DATA);
+  assert.strictEqual(r.ratio.displayPctStr, '23.15%');
+});
+
+test('输入校验：海南自产扣除额大于境内采购料件时判资料不全，不静默截断', () => {
+  const r = evaluateScenario(base({ domesticItems: [{ name: '境内', amount: '5' }], hainanSelfProducedAmount: '8', salesPrice: '60' }), KB_DATA);
+  assert.strictEqual(r.verdict.status, 'INCOMPLETE');
+});
+
+test('批量：境内料件写成“5万”时该票判资料不全，不按 0 放行', () => {
+  const rows = [{ ticketNo: 'Z', importMat: '35.6', domesticMat: '5万', salesPrice: '50', dutyRate: '12', encouraged: '是', filed: '是', substantial: '是', fourMeasures: '否' }];
+  assert.strictEqual(evaluateBatchRows(rows, KB_DATA)[0].result.verdict.status, 'INCOMPLETE');
+});
+
+test('差距可执行：按显示的最低内销价（4 位小数）调整后必须达标', () => {
+  [['35.6001', '40'], ['35.6', '46.2651'], ['33.3333', '20']].forEach(([imp, sales]) => {
+    const r = evaluateScenario(base({ importItems: [{ name: 'a', amount: imp, dutyRate: '10' }], salesPrice: sales }), KB_DATA);
+    assert.strictEqual(r.ratio.qualified, false);
+    const shown = formatScaled(r.gaps.minSalesNeeded, 4);
+    assert.strictEqual(toScaled(shown), r.gaps.minSalesNeeded, '最低内销价应恰好是 4 位小数');
+    assert.strictEqual(formatScaled(r.gaps.priceGap, 4), formatScaled(toScaled(shown) - toScaled(sales), 4));
+    const r2 = evaluateScenario(base({ importItems: [{ name: 'a', amount: imp, dutyRate: '10' }], salesPrice: shown }), KB_DATA);
+    assert.strictEqual(r2.ratio.qualified, true, `${imp}/${sales} 提到 ${shown} 仍不达标`);
+  });
+});
+
+test('差距可执行：按显示的海南自产替换额（4 位小数）替换后必须达标（D2）', () => {
+  const r = evaluateScenario(byId.D2, KB_DATA);
+  const x = r.gaps.hainanReplaceNeeded;
+  assert.strictEqual(toScaled(formatScaled(x, 4)), x, '替换额应恰好是 4 位小数');
+  const sc = clone(byId.D2);
+  const dom = sc.domesticItems.find((d) => !d.isHainanSelfProduced && !d.isTaxIncluded);
+  dom.amount = formatScaled(toScaled(dom.amount) - x, 4);
+  sc.domesticItems.push({ name: '海南自产', amount: formatScaled(x, 4), isTaxIncluded: false, vatRate: '13', isHainanSelfProduced: true });
+  assert.strictEqual(evaluateScenario(sc, KB_DATA).ratio.qualified, true);
+});
+
+test('显示不自相矛盾：未达标时比例向下取，百分点差距向上取，不出现“30.00%，低于 30%”', () => {
+  const r = evaluateScenario(base({ salesPrice: '46.279', compliance: { isSubstantialProcessing: false, isInfoComplete: true } }), KB_DATA);
+  assert.strictEqual(r.verdict.status, 'BOTH_FAIL');
+  assert(!/30\.00%/.test(r.verdict.summary), r.verdict.summary);
+  const y = evaluateScenario(base({ unitMode: 'yuan', importItems: [{ name: 'a', amount: '100000', dutyRate: '10' }], salesPrice: '129999.999' }), KB_DATA);
+  assert.strictEqual(y.ratio.qualified, false);
+  assert.notStrictEqual(y.ratio.effectiveRawPctStr, '30.0000%');
+  assert.notStrictEqual(y.ratio.pctPointGapStr, '0.00');
+});
+
+test('税率填 0 时按 0 计算，不被当成默认 13%', () => {
+  const r = evaluateScenario(base({ domesticItems: [{ name: '免税农产品', amount: '100', isTaxIncluded: true, vatRate: 0 }], salesPrice: '200' }), KB_DATA);
+  assert.strictEqual(formatScaled(r.totals.totalDomesticExclTax, 2), '100.00');
 });
 
 console.log(`\n全部 ${passed} 项断言通过。`);

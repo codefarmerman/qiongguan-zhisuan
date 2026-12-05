@@ -123,7 +123,7 @@
   }
 
   /* ---------------- 卡片 ---------------- */
-  function extractCard(ext, src) {
+  function extractCard(ext, src, supplement) {
     const u = ext.unitMode === 'yuan' ? '元' : '万元';
     const rows = [];
     ext.importItems.forEach((it) => rows.push(['进口料件', `${esc(it.name)}`, `${esc(it.amount)} ${u}${it.dutyRate ? `，关税 ${esc(it.dutyRate)}%` : ''}${it.hsCode ? `，编码 ${esc(it.hsCode)}` : ''}`]));
@@ -135,11 +135,15 @@
     if (ext.flags.filed === true) fl.push('已备案');
     if (ext.flags.filed === false) fl.push('尚未备案');
     if (ext.flags.four === true) fl.push('涉及四类措施');
+    if (ext.flags.four === false) fl.push('不涉及四类措施');
     if (ext.flags.encouraged === true) fl.push('鼓励类产业');
+    if (ext.flags.encouraged === false) fl.push('不属于鼓励类产业');
     return `
       <div class="card-title">我读到的数据</div>
       <table class="mini-tbl">${rows.map((r) => `<tr><td class="k">${r[0]}</td><td>${r[1]}</td><td class="r">${r[2]}</td></tr>`).join('')}</table>
       ${fl.length ? `<div class="card-note">另外识别到：${esc(fl.join('、'))}</div>` : ''}
+      ${(ext.warnings || []).map((w) => `<div class="card-note warn">${esc(w)}</div>`).join('')}
+      ${supplement ? '<div class="card-note">已追加到当前测算单；要改某一项可说“××其实是…万元”，或在逐项测算中修改。如果这是新的一单，请说“重新开始”或同时给出进口料件和内销价。</div>' : ''}
       <div class="card-actions"><button class="qr-link" data-act="goto" data-arg="workbench" type="button">有误？在逐项测算中修改</button></div>`;
   }
 
@@ -279,7 +283,7 @@
   function offlineExplain(res) {
     const u = res.unitLabel;
     const parts = [res.verdict.title + '。'];
-    if (!res.ratio.effectiveQualified) parts.push(`现在加工增值率是 ${res.ratio.effectiveRawPctStr}，要么内销价至少提高 ${money(res.gaps.priceGap, 2, u)}，要么料件成本至少降低 ${money(res.gaps.matReductionNeeded, 2, u)}。`);
+    if (!res.ratio.effectiveQualified) parts.push(`现在加工增值率是 ${res.ratio.effectiveRawPctStr}，要么内销价至少提高 ${money(res.gaps.priceGap, res.taxRoundDp, u)}，要么料件成本至少降低 ${money(res.gaps.matReductionNeeded, res.taxRoundDp, u)}。`);
     if (res.compliance.pendingChecks.length) parts.push(`还要确认：${res.compliance.pendingChecks.map((c) => c.title).join('、')}。`);
     const rc = res.routeComparison;
     parts.push(`条件都满足的话，这批货能免掉进口关税 ${money(res.taxes.planB_PayOnMaterial.duty, 2, u)}${rc.exemptIfConfirmed ? `，比在内地加工税后多得 ${money(rc.totalAfterTaxGain, 2, u)}` : ''}。最终以海关核定为准。`);
@@ -362,16 +366,17 @@
     if (!ext) ext = A.normalizeExtraction(A.parseLocal(text));
 
     if (!A.hasData(ext) && !Object.keys(ext.flags).length) {
-      post('bot', `<div class="card-note">${note ? esc(note) + '<br/>' : ''}没有读到金额。可以这样说：“进口原料 80 万元，关税 10%，境内采购辅料 20 万元，内销价 126.8 万元。”</div>`, { card: true });
+      post('bot', `<div class="card-note">${note ? esc(note) + '<br/>' : ''}${(ext.warnings || []).map((w) => esc(w) + '<br/>').join('')}没有读到金额。可以这样说：“进口原料 80 万元，关税 10%，境内采购辅料 20 万元，内销价 126.8 万元。”</div>`, { card: true });
       return;
     }
     const fresh = ext.importItems.length > 0 && Boolean(ext.salesPrice);
+    const supplement = !fresh && ag.caseActive && A.hasData(ext);
     if (fresh || !ag.caseActive) startCase(fresh);
     A.applyExtraction(state.scenario, ext, fresh);
     if (!fresh) { ag.ratioShown = false; ag.verdictShown = false; }
     if (ext.noDomestic && fresh) state.scenario.domesticItems = [];
     afterChange();
-    if (A.hasData(ext)) post('bot', (note ? `<div class="card-note warn">${esc(note)}</div>` : '') + extractCard(ext, src), { card: true, src });
+    if (A.hasData(ext)) post('bot', (note ? `<div class="card-note warn">${esc(note)}</div>` : '') + extractCard(ext, src, supplement), { card: true, src });
     proceed();
   }
 
@@ -428,9 +433,10 @@
           return;
         }
       } else {
-        const v = parseNumberAnswer(text);
-        if (v === null) { post('bot', '<div class="card-note">请输入一个税率，例如 12%。</div>', { card: true }); return; }
-        sc.importItems.forEach((it) => { if (!A.cleanNum(it.dutyRate)) it.dutyRate = v; });
+        const rates = A.parseRatesAnswer(text);
+        if (!rates.length) { post('bot', '<div class="card-note">请输入税率，例如 12%；有多项料件可以依次说，例如“12%、6%”。</div>', { card: true }); return; }
+        const missing = sc.importItems.filter((it) => !A.cleanNum(it.dutyRate));
+        missing.forEach((it, i) => { it.dutyRate = rates.length === 1 ? rates[0] : (rates[i] !== undefined ? rates[i] : ''); if (!it.dutyRate) it.dutyAsked = true; });
       }
       disableChoices(aw.msgId);
       ag.awaiting = null;
@@ -459,7 +465,7 @@
   }
 
   /* ---------------- 操作 ---------------- */
-  function snapshot() { ag.undo = clone(state.scenario); }
+  function snapshot() { if (!ag.undo) ag.undo = clone(state.scenario); }
 
   function applyPlan(kind) {
     const res = state.evalResult;
@@ -469,7 +475,10 @@
     let label = '';
     if (kind === 'price') {
       sc.salesPrice = trim4(res.gaps.minSalesNeeded);
-      label = `内销价提到 ${money(res.gaps.minSalesNeeded, 4, res.unitLabel)}`;
+      // 引擎复核兜底：照显示的数调整后必须达标
+      const step = toScaled(res.unitMode === 'wan' ? '0.0001' : '0.01');
+      for (let i = 0; i < 5 && !Engine.evaluateScenario(sc, KB).ratio.effectiveQualified; i++) sc.salesPrice = trim4(toScaled(sc.salesPrice) + step);
+      label = `内销价提到 ${sc.salesPrice} ${res.unitLabel}`;
     } else if (kind === 'mat') {
       const target = res.gaps.maxMatAllowed;
       const denom = res.ratio.judgeDenom;
@@ -579,7 +588,7 @@
         if (!ag.undo) return;
         state.scenario = ag.undo; ag.undo = null;
         afterChange();
-        post('bot', '<div class="card-note">已撤销试算，恢复到原来的数据。</div>', { card: true });
+        post('bot', '<div class="card-note">已撤销试算，恢复到试算前的数据。</div>', { card: true });
         post('bot', ratioCard(state.evalResult), { card: true, src: 'engine' });
         return suggestions(followups(state.evalResult));
       case 'benefit': if (needCase()) return; post('bot', benefitCard(res), { card: true, src: 'engine' }); return suggestions(followups(res));
@@ -615,16 +624,18 @@
       const intent = A.detectIntent(t);
       if (ag.awaiting && ag.awaiting.slot !== 'cond' && (intent === 'number' || intent === 'data' || /^\d/.test(t))) {
         const ext = A.normalizeExtraction(A.parseLocal(t));
-        const isFullCase = ext.importItems.length > 0 && Boolean(ext.salesPrice);
-        if (!isFullCase) { fillSlot(t); return; }
+        const labelled = ext.importItems.length > 0 || ext.domesticItems.length > 0 || Boolean(ext.salesPrice);
+        if (!labelled) { fillSlot(t); return; }
+        disableChoices(ag.awaiting.msgId);
+        ag.awaiting = null;
       }
       if (ag.awaiting && ag.awaiting.slot === 'cond' && intent !== 'data') {
-        const map = { pass: /^(是|有|已|满足|实质|不涉及|没有涉及)/, fail: /^(不是|没有|还没|未|不满足|只是|涉及)/ };
-        const val = map.fail.test(t) ? 'fail' : (map.pass.test(t) ? 'pass' : null);
-        if (val && !/[?？]/.test(t)) {
-          const key = ag.awaiting.key;
+        const key = ag.awaiting.key;
+        const val = A.parseConditionAnswer(key, t);
+        if (val) {
           disableChoices(ag.awaiting.msgId, val);
-          QG.views.workbench.setCondition(key, val);
+          if (val === 'pend') ag.skipped.push(key);
+          else QG.views.workbench.setCondition(key, val);
           ag.awaiting = null;
           afterChange();
           proceed();
@@ -665,6 +676,14 @@
   }
 
   /* ---------------- 右侧实时结论 ---------------- */
+  // 关税金额的措辞随结论状态变化：只有 PASS 才是“可免征”
+  const DUTY_LABEL = {
+    PASS: '可免征进口关税',
+    PENDING: '条件确认后可免征',
+    RATIO_FAIL: '达到 30% 后可免征',
+    COMPLIANCE_FAIL: '不予免征，应缴进口关税',
+    BOTH_FAIL: '不予免征，应缴进口关税'
+  };
   function renderLive(res) {
     const el = $('liveCard');
     const pill = $('liveStrip');
@@ -697,8 +716,8 @@
         ${row('结论二：其他条件', res.compliance.failedChecks.length ? `${res.compliance.failedChecks.length} 项不满足` : (res.compliance.pendingChecks.length ? `${res.compliance.pendingChecks.length} 项待确认` : '均已满足'), res.compliance.failedChecks.length ? 'bad' : (res.compliance.pendingChecks.length ? 'pend' : 'ok'))}
         ${res.isDataIncomplete ? '' : (res.ratio.effectiveQualified
           ? row('安全边际', `内销价可降 ${money(res.totals.salesPrice - res.gaps.minSalesNeeded > 0n ? res.totals.salesPrice - res.gaps.minSalesNeeded : 0n, 2, u)}`)
-          : row('离 30% 还差', `提价 ${money(res.gaps.priceGap, 2, u)}`, 'bad'))}
-        ${res.isDataIncomplete ? '' : row('可免征进口关税', money(res.taxes.planB_PayOnMaterial.duty, 2, u))}
+          : row('离 30% 还差', `提价 ${money(res.gaps.priceGap, res.taxRoundDp, u)}`, 'bad'))}
+        ${res.isDataIncomplete ? '' : row(DUTY_LABEL[res.verdict.status] || '进口关税', money(res.taxes.planB_PayOnMaterial.duty, 2, u), res.verdict.status === 'PASS' ? 'ok' : '')}
         ${res.isDataIncomplete || !rc.exemptIfConfirmed ? '' : row('比内地加工税后多得', signed(rc.totalAfterTaxGain, 2, u), 'ok')}
       </div>
       <div class="live-actions">
@@ -752,8 +771,10 @@
     const m = location.hash.match(/^#c=([A-Za-z0-9_-]+)/);
     if (!m) return false;
     try {
-      const sc = A.decodeScenario(m[1], QG.ensureDefaults(QG.blankScenario()));
-      state.scenario = QG.ensureDefaults(sc);
+      const sc = QG.ensureDefaults(A.decodeScenario(m[1], QG.ensureDefaults(QG.blankScenario())));
+      const check = Engine.evaluateScenario(sc, KB);
+      if (check.inputErrors && check.inputErrors.length) throw new Error(check.inputErrors.join('；'));
+      state.scenario = sc;
       state.activeScenarioId = 'CUSTOM';
       ag.caseActive = true; ag.ratioShown = true; ag.verdictShown = true;
       afterChange();

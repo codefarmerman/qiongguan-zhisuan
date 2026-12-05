@@ -36,8 +36,9 @@
         <tbody>${rows.map((x) => {
           const r = x.result; const s = r.verdict.status; const meta = STATUS_META[s];
           const label = x.isNearThreshold ? '临界未达标' : meta.short;
-          const right = s === 'PASS' ? `<span class="pos">可免 ${formatScaled(r.taxes.dutySaved, 2)}</span>`
-            : (!r.ratio.qualified ? `差 ${formatScaled(r.gaps.priceGap, 2)}（提价）` : (s === 'PENDING' ? `待确认后可免 ${formatScaled(r.taxes.dutySaved, 2)}` : '不适用'));
+          const right = s === 'INCOMPLETE' ? `<span class="muted">${esc(r.inputErrors && r.inputErrors.length ? '数据有误' : '资料不全')}</span>`
+            : s === 'PASS' ? `<span class="pos">可免 ${formatScaled(r.taxes.dutySaved, 2)}</span>`
+            : (!r.ratio.qualified ? `差 ${formatScaled(r.gaps.priceGap, 4)}（提价）` : (s === 'PENDING' ? `待确认后可免 ${formatScaled(r.taxes.dutySaved, 2)}` : '不适用'));
           return `<tr>
             <td><strong>${esc(x.ticketNo)}</strong></td>
             <td>${esc(x.product)}<div class="muted">编码 ${esc(x.hsCode)}</div></td>

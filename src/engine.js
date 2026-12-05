@@ -26,12 +26,21 @@
    * @param {string|number|bigint} input - 输入数值
    * @returns {bigint} 定点整数值
    */
+  const NUMBER_RE = /^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$/;
+
+  /** 全角数字、小数点、百分号、逗号转半角，去千分位 */
+  function normalizeNumText(input) {
+    return String(input).trim()
+      .replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
+      .replace(/．/g, '.').replace(/％/g, '%').replace(/[,，]/g, '');
+  }
+
   function toScaled(input) {
     if (typeof input === 'bigint') return input;
     if (input === null || input === undefined) return 0n;
-    const raw = String(input).trim().replace(/,/g, '').replace(/%$/, '');
+    const raw = normalizeNumText(input).replace(/%$/, '');
     if (raw === '' || raw === '-' || raw === '+') return 0n;
-    if (!/^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$/.test(raw)) {
+    if (!NUMBER_RE.test(raw)) {
       return 0n;
     }
     // 处理科学计数法
@@ -116,6 +125,32 @@
     const intStr = str.slice(0, -dp);
     const fracStr = str.slice(-dp);
     return (neg && rounded !== 0n ? '-' : '') + intStr + '.' + fracStr;
+  }
+
+  /**
+   * 金额输入是否可用：空值视为未填（可用，按 0），否则必须是非负数字。
+   * 用于防止“5万”“abc”这类无法识别的值被静默按 0 计算。
+   */
+  function isUsableAmount(input) {
+    if (input === null || input === undefined || typeof input === 'bigint') return input === null || input === undefined || input >= 0n;
+    const raw = normalizeNumText(input);
+    if (raw === '') return true;
+    return NUMBER_RE.test(raw) && !raw.startsWith('-');
+  }
+
+  /** 空值才用默认值；数值 0 保留为 0 */
+  function orDefault(v, d) {
+    return v === undefined || v === null || v === '' ? d : v;
+  }
+
+  /** 按小数位向下（朝负无穷）/向上取整，返回定点值 */
+  function floorToDp(scaled, dp) {
+    const f = 10n ** BigInt(SCALE_DIGITS - dp);
+    const q = scaled >= 0n ? scaled / f : -((-scaled + f - 1n) / f);
+    return q * f;
+  }
+  function ceilToDp(scaled, dp) {
+    return -floorToDp(-scaled, dp);
   }
 
   /**
@@ -226,16 +261,24 @@
     const unitMode = input.unitMode === 'yuan' ? 'yuan' : 'wan'; // 'wan' = 万元, 'yuan' = 元
     const unitLabel = unitMode === 'wan' ? '万元' : '元';
     const taxRoundDp = unitMode === 'wan' ? 4 : 2; // 万元下 4 位小数 = 1 元，6 位 = 1 分；展示保留 2~4 位
-    const fxRate = toScaled(input.fxRate || '1');
+    const fxRate = toScaled(orDefault(input.fxRate, '1'));
     const effectiveFx = fxRate > 0n ? fxRate : SCALE;
+    // 输入校验：无法识别或为负数的金额不得按 0 静默计算，一律列为资料问题
+    const inputErrors = [];
+    const checkAmount = (v, label) => {
+      if (!isUsableAmount(v)) inputErrors.push(`${label}“${String(v).slice(0, 20)}”不是有效的非负数字`);
+    };
+    if (!isUsableAmount(orDefault(input.fxRate, '1')) || fxRate <= 0n) inputErrors.push('汇率须为大于 0 的数字');
 
     // 1. 汇总进口料件（含运保费，按汇率折算人民币）
     const importItems = (input.importItems || []).map((item) => {
+      checkAmount(item.amount, `进口料件${item.name ? '“' + item.name + '”' : ''}金额`);
+      checkAmount(item.dutyRate, '关税税率');
       const origAmt = toScaled(item.amount);
       const rmbAmt = mulScaled(origAmt, effectiveFx);
-      const dutyRatePct = toScaled(item.dutyRate || '0');
-      const vatRatePct = toScaled(item.vatRate || '13');
-      const consRatePct = toScaled(item.consRate || '0');
+      const dutyRatePct = toScaled(orDefault(item.dutyRate, '0'));
+      const vatRatePct = toScaled(orDefault(item.vatRate, '13'));
+      const consRatePct = toScaled(orDefault(item.consRate, '0'));
       const dutyRate = divScaled(dutyRatePct, 100n * SCALE);
       const vatRate = divScaled(vatRatePct, 100n * SCALE);
       const consRate = divScaled(consRatePct, 100n * SCALE);
@@ -273,8 +316,9 @@
     let totalHainanSelfFromItems = 0n;
 
     const domesticItems = (input.domesticItems || []).map((item) => {
+      checkAmount(item.amount, `境内采购料件${item.name ? '“' + item.name + '”' : ''}金额`);
       const rawAmt = toScaled(item.amount);
-      const vatRatePct = toScaled(item.vatRate || '13');
+      const vatRatePct = toScaled(orDefault(item.vatRate, '13'));
       const vatRate = divScaled(vatRatePct, 100n * SCALE);
       // 158号公告第四条：境内采购料件按不含国内增值税的到厂价计算
       const exclTaxAmt = item.isTaxIncluded ? divScaled(rawAmt, SCALE + vatRate) : rawAmt;
@@ -292,7 +336,11 @@
     });
 
     // 若用户输入了独立的海南自产扣除额（优先以明细勾选与独立值取合理口径）
-    const explicitHainanSelf = toScaled(input.hainanSelfProducedAmount || '0');
+    checkAmount(input.hainanSelfProducedAmount, '海南自产货物金额');
+    const explicitHainanSelf = toScaled(orDefault(input.hainanSelfProducedAmount, '0'));
+    if (totalHainanSelfFromItems === 0n && explicitHainanSelf > totalDomesticExclTax) {
+      inputErrors.push('海南自产货物金额大于境内采购料件合计（海南自产货物应包含在境内采购料件中）');
+    }
     const hainanSelfDeduct = totalHainanSelfFromItems > 0n
       ? totalHainanSelfFromItems
       : (explicitHainanSelf > totalDomesticExclTax ? totalDomesticExclTax : explicitHainanSelf);
@@ -302,10 +350,20 @@
     const denomWithoutHainanDeduct = totalImport + totalDomesticExclTax;
 
     // 3. 内销价格检查（资料完整性校验，对应官方“椰浆粉案例”）
+    checkAmount(input.salesPrice, '内销价格');
     const hasSalesPrice = input.salesPrice !== '' && input.salesPrice !== null && input.salesPrice !== undefined && toScaled(input.salesPrice) > 0n;
     const salesPrice = hasSalesPrice ? toScaled(input.salesPrice) : 0n;
     const complianceInput = input.compliance || {};
-    const isDataIncomplete = !hasSalesPrice || totalImport <= 0n || complianceInput.isInfoComplete === false;
+    if (chainOn) {
+      const ch = input.chain;
+      checkAmount(ch.upstreamImport, '上游进口料件金额');
+      checkAmount(ch.upstreamDomestic, '上游境内采购料件金额');
+      checkAmount(ch.upstreamTransfer, '上游结转价格');
+      if (toScaled(ch.upstreamTransfer) <= 0n || toScaled(ch.upstreamImport) + toScaled(ch.upstreamDomestic) <= 0n) {
+        inputErrors.push('启用了上下游累计计算，但上游进口料件、境内采购料件或结转价格未填写');
+      }
+    }
+    const isDataIncomplete = inputErrors.length > 0 || !hasSalesPrice || totalImport <= 0n || complianceInput.isInfoComplete === false;
 
     // 4. 加工增值率精确计算（含“未扣除海南自产”对照值）
     let rawRatio = 0n;
@@ -365,17 +423,22 @@
         rawRatioWithoutHainan = divScaled(salesPrice - (judgeDenom + hainanSelfDeduct), judgeDenom + hainanSelfDeduct);
       }
 
-      // 逆算 1：固定料件，所需最低内销价 = judgeDenom * 1.3
-      minSalesNeeded = divCeilNonNeg(judgeDenom * 13n, 10n);
+      // 调整量按展示精度取整（万元 4 位小数 = 1 元，元 2 位小数 = 1 分），且一律朝“能达标”的方向取，
+      // 保证用户照着显示的数调整后确实达到 30%
+      const gapDp = unitMode === 'wan' ? 4 : 2;
+      // 逆算 1：固定料件，所需最低内销价 = judgeDenom * 1.3（向上取整）
+      minSalesNeeded = ceilToDp(divCeilNonNeg(judgeDenom * 13n, 10n), gapDp);
       priceGap = ratioQualified ? 0n : (minSalesNeeded > salesPrice ? minSalesNeeded - salesPrice : 0n);
 
-      // 逆算 2：固定内销价，允许的最高料件合计 = floor(salesPrice * 10 / 13)
-      maxMatAllowed = (salesPrice * 10n) / 13n;
-      matReductionNeeded = ratioQualified ? 0n : (judgeDenom > maxMatAllowed ? judgeDenom - maxMatAllowed : 0n);
+      // 逆算 2：固定内销价，允许的最高料件合计 = salesPrice * 10 / 13（向下取整），需压减额向上取整
+      const exactMaxMat = (salesPrice * 10n) / 13n;
+      maxMatAllowed = floorToDp(exactMaxMat, gapDp);
+      matReductionNeeded = ratioQualified ? 0n : (judgeDenom > exactMaxMat ? ceilToDp(judgeDenom - exactMaxMat, gapDp) : 0n);
 
-      // 距离 30% 的百分点差值
+      // 未达标时，展示用比例不得因舍入显示为 30%：比例向下取，百分点差距向上取
       const threshold = (3n * SCALE) / 10n;
-      pctPointGap = ratioQualified ? 0n : (threshold > rawRatio ? (threshold - rawRatio) * 100n : 0n);
+      if (!ratioQualified && rawRatio >= threshold) rawRatio = threshold - 1n;
+      pctPointGap = ratioQualified ? 0n : (threshold - rawRatio) * 100n;
 
       // 延伸 1（路径 A）：琼府办〔2025〕34号 海南自产料件替代逆算
       // 把普通境内料件中的 X 替换为海南自产货物，分母减少 X、分子增加 X，达标需 X >= matReductionNeeded
@@ -383,7 +446,7 @@
       canSolveByHainanOnly = !ratioQualified && effectiveDomestic >= hainanReplaceNeeded && hainanReplaceNeeded > 0n;
       if (!ratioQualified && effectiveDomestic < hainanReplaceNeeded) {
         const denomAfterAllHainan = judgeDenom - effectiveDomestic; // 全部普通境内料件换成海南自产后的分母
-        const minSalesAfterAllHainan = divCeilNonNeg(denomAfterAllHainan * 13n, 10n);
+        const minSalesAfterAllHainan = ceilToDp(divCeilNonNeg(denomAfterAllHainan * 13n, 10n), gapDp);
         remainingPriceGapAfterMaxHainan = minSalesAfterAllHainan > salesPrice ? minSalesAfterAllHainan - salesPrice : 0n;
       }
     }
@@ -413,7 +476,7 @@
         title: '价格与料件资料完整',
         state: isDataIncomplete ? 'fail' : 'pass',
         detail: isDataIncomplete
-          ? '缺少内销价格或进口料件金额，暂不出具结论（参照官方椰浆粉案例口径）。'
+          ? (inputErrors.length ? `数据有误：${inputErrors.join('；')}。` : '缺少内销价格或进口料件金额，暂不出具结论（参照官方椰浆粉案例口径）。')
           : '进口料件、境内采购料件和内销价格齐备，可按公式计算。',
         policyId: 'P-158-4'
       },
@@ -466,7 +529,11 @@
     const allCompliancePassed = complianceChecks.every((c) => c.state === 'pass');
     const failedChecks = complianceChecks.filter((c) => c.state === 'fail');
     const pendingChecks = complianceChecks.filter((c) => c.state === 'pending');
-    const ratioPctStr = formatScaled(effectiveDisplayRatio * 100n, 2);
+    const pctStr = (ratio, dp) => (ratioQualified
+      ? formatScaled(ratio * 100n, dp)
+      : formatScaled(floorToDp(ratio * 100n, dp), dp));
+    const gapPointsStr = formatScaled(ceilToDp(pctPointGap, 2), 2);
+    const ratioPctStr = pctStr(effectiveDisplayRatio, 2);
 
     // 综合状态：PASS | PENDING | RATIO_FAIL | COMPLIANCE_FAIL | BOTH_FAIL | INCOMPLETE
     let finalStatus;
@@ -475,7 +542,9 @@
     if (isDataIncomplete) {
       finalStatus = 'INCOMPLETE';
       finalTitle = '资料不足，暂不出具结论';
-      finalSummary = '缺少内销价格或进口料件金额。资料不全时不作推算，请补全后重新计算。';
+      finalSummary = inputErrors.length
+        ? `以下数据需要更正：${inputErrors.join('；')}。资料有误时不作推算。`
+        : '缺少内销价格或进口料件金额。资料不全时不作推算，请补全后重新计算。';
     } else if (!effectiveRatioQualified && failedChecks.length) {
       finalStatus = 'BOTH_FAIL';
       finalTitle = '比例未达 30%，且存在不予免税情形';
@@ -483,7 +552,7 @@
     } else if (!effectiveRatioQualified) {
       finalStatus = 'RATIO_FAIL';
       finalTitle = '加工增值率未达 30%，暂不能免征进口关税';
-      finalSummary = `精确值 ${formatScaled(effectiveDisplayRatio * 100n, 4)}%，距 30% 还差 ${formatScaled(pctPointGap, 2)} 个百分点。可参考下方差距测算调整价格或料件结构。`;
+      finalSummary = `精确值 ${pctStr(effectiveDisplayRatio, 4)}%，距 30% 还差 ${gapPointsStr} 个百分点。可参考下方差距测算调整价格或料件结构。`;
     } else if (failedChecks.length) {
       finalStatus = 'COMPLIANCE_FAIL';
       finalTitle = '比例已达 30%，但不能免征进口关税';
@@ -499,8 +568,8 @@
     }
 
     // 7. 延伸 2：“真省多少钱”二线进口三税全账单对比
-    const finishedVatRate = divScaled(toScaled(input.finishedVatRate || '13'), 100n * SCALE);
-    const finishedConsRate = divScaled(toScaled(input.finishedConsRate || '0'), 100n * SCALE);
+    const finishedVatRate = divScaled(toScaled(orDefault(input.finishedVatRate, '13')), 100n * SCALE);
+    const finishedConsRate = divScaled(toScaled(orDefault(input.finishedConsRate, '0')), 100n * SCALE);
 
     // 方案 B（不免关税：按各进口料件原值与税率补缴进口三税，对应财关税12号第二条）
     const planB = importItems.reduce(
@@ -554,11 +623,11 @@
 
     // 7B. 收益对比：同一批货“海南加工后内销” vs “料件直接进内地加工后销售”（不考虑合运分运）
     const ro = input.routeOptions || {};
-    const otherCost = toScaled(ro.otherCost || '0');
-    const citMainlandRate = divScaled(toScaled(ro.citRateMainland || '25'), 100n * SCALE);
+    const otherCost = toScaled(orDefault(ro.otherCost, '0'));
+    const citMainlandRate = divScaled(toScaled(orDefault(ro.citRateMainland, '25')), 100n * SCALE);
     const citHainanOn = Boolean(ro.citHainanOn);
     const citHainanRate = citHainanOn
-      ? divScaled(toScaled(ro.citRateHainan || '15'), 100n * SCALE)
+      ? divScaled(toScaled(orDefault(ro.citRateHainan, '15')), 100n * SCALE)
       : citMainlandRate;
     const exemptApplies = !isDataIncomplete && finalStatus === 'PASS';
     const exemptIfConfirmed = !isDataIncomplete && (finalStatus === 'PASS' || finalStatus === 'PENDING');
@@ -618,6 +687,7 @@
       unitLabel,
       taxRoundDp,
       isDataIncomplete,
+      inputErrors,
       totals: {
         totalImport,
         totalDomesticGross,
@@ -633,18 +703,18 @@
       domesticItems,
       ratio: {
         rawRatio,
-        rawRatioPctStr: formatScaled(rawRatio * 100n, 4) + '%',
-        displayPctStr: formatScaled(rawRatio * 100n, 2) + '%',
+        rawRatioPctStr: pctStr(rawRatio, 4) + '%',
+        displayPctStr: pctStr(rawRatio, 2) + '%',
         effectiveDisplayRatio,
-        effectiveDisplayPctStr: formatScaled(effectiveDisplayRatio * 100n, 2) + '%',
-        effectiveRawPctStr: formatScaled(effectiveDisplayRatio * 100n, 4) + '%',
+        effectiveDisplayPctStr: pctStr(effectiveDisplayRatio, 2) + '%',
+        effectiveRawPctStr: pctStr(effectiveDisplayRatio, 4) + '%',
         rawRatioWithoutHainan,
         judgeDenom,
         withoutHainanPctStr: formatScaled(rawRatioWithoutHainan * 100n, 2) + '%',
         qualified: ratioQualified,
         effectiveQualified: effectiveRatioQualified,
         pctPointGap,
-        pctPointGapStr: formatScaled(pctPointGap, 2)
+        pctPointGapStr: gapPointsStr
       },
       gaps: {
         minSalesNeeded,
@@ -768,7 +838,10 @@
       const domTotal = toScaled(row.domesticMat || '0');
       const hnSelf = toScaled(row.hainanSelf || '0');
       const domItems = [];
-      if (domTotal > 0n) {
+      if (!isUsableAmount(row.domesticMat || '')) {
+        // 无法识别的金额原样交给引擎，由引擎判为资料有误，不按 0 放行
+        domItems.push({ name: '境内料件', amount: String(row.domesticMat), isTaxIncluded: false, vatRate: '13', isHainanSelfProduced: false });
+      } else if (domTotal > 0n) {
         if (hnSelf > 0n && hnSelf <= domTotal) {
           if (domTotal - hnSelf > 0n) {
             domItems.push({ name: '普通境内料件', amount: formatScaled(domTotal - hnSelf, 4), isTaxIncluded: false, vatRate: '13', isHainanSelfProduced: false });

@@ -1215,12 +1215,21 @@ if (typeof window !== 'undefined') { window.KB_DATA = KB_DATA; }
    * @param {string|number|bigint} input - 输入数值
    * @returns {bigint} 定点整数值
    */
+  const NUMBER_RE = /^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$/;
+
+  /** 全角数字、小数点、百分号、逗号转半角，去千分位 */
+  function normalizeNumText(input) {
+    return String(input).trim()
+      .replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
+      .replace(/．/g, '.').replace(/％/g, '%').replace(/[,，]/g, '');
+  }
+
   function toScaled(input) {
     if (typeof input === 'bigint') return input;
     if (input === null || input === undefined) return 0n;
-    const raw = String(input).trim().replace(/,/g, '').replace(/%$/, '');
+    const raw = normalizeNumText(input).replace(/%$/, '');
     if (raw === '' || raw === '-' || raw === '+') return 0n;
-    if (!/^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$/.test(raw)) {
+    if (!NUMBER_RE.test(raw)) {
       return 0n;
     }
     // 处理科学计数法
@@ -1305,6 +1314,32 @@ if (typeof window !== 'undefined') { window.KB_DATA = KB_DATA; }
     const intStr = str.slice(0, -dp);
     const fracStr = str.slice(-dp);
     return (neg && rounded !== 0n ? '-' : '') + intStr + '.' + fracStr;
+  }
+
+  /**
+   * 金额输入是否可用：空值视为未填（可用，按 0），否则必须是非负数字。
+   * 用于防止“5万”“abc”这类无法识别的值被静默按 0 计算。
+   */
+  function isUsableAmount(input) {
+    if (input === null || input === undefined || typeof input === 'bigint') return input === null || input === undefined || input >= 0n;
+    const raw = normalizeNumText(input);
+    if (raw === '') return true;
+    return NUMBER_RE.test(raw) && !raw.startsWith('-');
+  }
+
+  /** 空值才用默认值；数值 0 保留为 0 */
+  function orDefault(v, d) {
+    return v === undefined || v === null || v === '' ? d : v;
+  }
+
+  /** 按小数位向下（朝负无穷）/向上取整，返回定点值 */
+  function floorToDp(scaled, dp) {
+    const f = 10n ** BigInt(SCALE_DIGITS - dp);
+    const q = scaled >= 0n ? scaled / f : -((-scaled + f - 1n) / f);
+    return q * f;
+  }
+  function ceilToDp(scaled, dp) {
+    return -floorToDp(-scaled, dp);
   }
 
   /**
@@ -1415,16 +1450,24 @@ if (typeof window !== 'undefined') { window.KB_DATA = KB_DATA; }
     const unitMode = input.unitMode === 'yuan' ? 'yuan' : 'wan'; // 'wan' = 万元, 'yuan' = 元
     const unitLabel = unitMode === 'wan' ? '万元' : '元';
     const taxRoundDp = unitMode === 'wan' ? 4 : 2; // 万元下 4 位小数 = 1 元，6 位 = 1 分；展示保留 2~4 位
-    const fxRate = toScaled(input.fxRate || '1');
+    const fxRate = toScaled(orDefault(input.fxRate, '1'));
     const effectiveFx = fxRate > 0n ? fxRate : SCALE;
+    // 输入校验：无法识别或为负数的金额不得按 0 静默计算，一律列为资料问题
+    const inputErrors = [];
+    const checkAmount = (v, label) => {
+      if (!isUsableAmount(v)) inputErrors.push(`${label}“${String(v).slice(0, 20)}”不是有效的非负数字`);
+    };
+    if (!isUsableAmount(orDefault(input.fxRate, '1')) || fxRate <= 0n) inputErrors.push('汇率须为大于 0 的数字');
 
     // 1. 汇总进口料件（含运保费，按汇率折算人民币）
     const importItems = (input.importItems || []).map((item) => {
+      checkAmount(item.amount, `进口料件${item.name ? '“' + item.name + '”' : ''}金额`);
+      checkAmount(item.dutyRate, '关税税率');
       const origAmt = toScaled(item.amount);
       const rmbAmt = mulScaled(origAmt, effectiveFx);
-      const dutyRatePct = toScaled(item.dutyRate || '0');
-      const vatRatePct = toScaled(item.vatRate || '13');
-      const consRatePct = toScaled(item.consRate || '0');
+      const dutyRatePct = toScaled(orDefault(item.dutyRate, '0'));
+      const vatRatePct = toScaled(orDefault(item.vatRate, '13'));
+      const consRatePct = toScaled(orDefault(item.consRate, '0'));
       const dutyRate = divScaled(dutyRatePct, 100n * SCALE);
       const vatRate = divScaled(vatRatePct, 100n * SCALE);
       const consRate = divScaled(consRatePct, 100n * SCALE);
@@ -1462,8 +1505,9 @@ if (typeof window !== 'undefined') { window.KB_DATA = KB_DATA; }
     let totalHainanSelfFromItems = 0n;
 
     const domesticItems = (input.domesticItems || []).map((item) => {
+      checkAmount(item.amount, `境内采购料件${item.name ? '“' + item.name + '”' : ''}金额`);
       const rawAmt = toScaled(item.amount);
-      const vatRatePct = toScaled(item.vatRate || '13');
+      const vatRatePct = toScaled(orDefault(item.vatRate, '13'));
       const vatRate = divScaled(vatRatePct, 100n * SCALE);
       // 158号公告第四条：境内采购料件按不含国内增值税的到厂价计算
       const exclTaxAmt = item.isTaxIncluded ? divScaled(rawAmt, SCALE + vatRate) : rawAmt;
@@ -1481,7 +1525,11 @@ if (typeof window !== 'undefined') { window.KB_DATA = KB_DATA; }
     });
 
     // 若用户输入了独立的海南自产扣除额（优先以明细勾选与独立值取合理口径）
-    const explicitHainanSelf = toScaled(input.hainanSelfProducedAmount || '0');
+    checkAmount(input.hainanSelfProducedAmount, '海南自产货物金额');
+    const explicitHainanSelf = toScaled(orDefault(input.hainanSelfProducedAmount, '0'));
+    if (totalHainanSelfFromItems === 0n && explicitHainanSelf > totalDomesticExclTax) {
+      inputErrors.push('海南自产货物金额大于境内采购料件合计（海南自产货物应包含在境内采购料件中）');
+    }
     const hainanSelfDeduct = totalHainanSelfFromItems > 0n
       ? totalHainanSelfFromItems
       : (explicitHainanSelf > totalDomesticExclTax ? totalDomesticExclTax : explicitHainanSelf);
@@ -1491,10 +1539,20 @@ if (typeof window !== 'undefined') { window.KB_DATA = KB_DATA; }
     const denomWithoutHainanDeduct = totalImport + totalDomesticExclTax;
 
     // 3. 内销价格检查（资料完整性校验，对应官方“椰浆粉案例”）
+    checkAmount(input.salesPrice, '内销价格');
     const hasSalesPrice = input.salesPrice !== '' && input.salesPrice !== null && input.salesPrice !== undefined && toScaled(input.salesPrice) > 0n;
     const salesPrice = hasSalesPrice ? toScaled(input.salesPrice) : 0n;
     const complianceInput = input.compliance || {};
-    const isDataIncomplete = !hasSalesPrice || totalImport <= 0n || complianceInput.isInfoComplete === false;
+    if (chainOn) {
+      const ch = input.chain;
+      checkAmount(ch.upstreamImport, '上游进口料件金额');
+      checkAmount(ch.upstreamDomestic, '上游境内采购料件金额');
+      checkAmount(ch.upstreamTransfer, '上游结转价格');
+      if (toScaled(ch.upstreamTransfer) <= 0n || toScaled(ch.upstreamImport) + toScaled(ch.upstreamDomestic) <= 0n) {
+        inputErrors.push('启用了上下游累计计算，但上游进口料件、境内采购料件或结转价格未填写');
+      }
+    }
+    const isDataIncomplete = inputErrors.length > 0 || !hasSalesPrice || totalImport <= 0n || complianceInput.isInfoComplete === false;
 
     // 4. 加工增值率精确计算（含“未扣除海南自产”对照值）
     let rawRatio = 0n;
@@ -1554,17 +1612,22 @@ if (typeof window !== 'undefined') { window.KB_DATA = KB_DATA; }
         rawRatioWithoutHainan = divScaled(salesPrice - (judgeDenom + hainanSelfDeduct), judgeDenom + hainanSelfDeduct);
       }
 
-      // 逆算 1：固定料件，所需最低内销价 = judgeDenom * 1.3
-      minSalesNeeded = divCeilNonNeg(judgeDenom * 13n, 10n);
+      // 调整量按展示精度取整（万元 4 位小数 = 1 元，元 2 位小数 = 1 分），且一律朝“能达标”的方向取，
+      // 保证用户照着显示的数调整后确实达到 30%
+      const gapDp = unitMode === 'wan' ? 4 : 2;
+      // 逆算 1：固定料件，所需最低内销价 = judgeDenom * 1.3（向上取整）
+      minSalesNeeded = ceilToDp(divCeilNonNeg(judgeDenom * 13n, 10n), gapDp);
       priceGap = ratioQualified ? 0n : (minSalesNeeded > salesPrice ? minSalesNeeded - salesPrice : 0n);
 
-      // 逆算 2：固定内销价，允许的最高料件合计 = floor(salesPrice * 10 / 13)
-      maxMatAllowed = (salesPrice * 10n) / 13n;
-      matReductionNeeded = ratioQualified ? 0n : (judgeDenom > maxMatAllowed ? judgeDenom - maxMatAllowed : 0n);
+      // 逆算 2：固定内销价，允许的最高料件合计 = salesPrice * 10 / 13（向下取整），需压减额向上取整
+      const exactMaxMat = (salesPrice * 10n) / 13n;
+      maxMatAllowed = floorToDp(exactMaxMat, gapDp);
+      matReductionNeeded = ratioQualified ? 0n : (judgeDenom > exactMaxMat ? ceilToDp(judgeDenom - exactMaxMat, gapDp) : 0n);
 
-      // 距离 30% 的百分点差值
+      // 未达标时，展示用比例不得因舍入显示为 30%：比例向下取，百分点差距向上取
       const threshold = (3n * SCALE) / 10n;
-      pctPointGap = ratioQualified ? 0n : (threshold > rawRatio ? (threshold - rawRatio) * 100n : 0n);
+      if (!ratioQualified && rawRatio >= threshold) rawRatio = threshold - 1n;
+      pctPointGap = ratioQualified ? 0n : (threshold - rawRatio) * 100n;
 
       // 延伸 1（路径 A）：琼府办〔2025〕34号 海南自产料件替代逆算
       // 把普通境内料件中的 X 替换为海南自产货物，分母减少 X、分子增加 X，达标需 X >= matReductionNeeded
@@ -1572,7 +1635,7 @@ if (typeof window !== 'undefined') { window.KB_DATA = KB_DATA; }
       canSolveByHainanOnly = !ratioQualified && effectiveDomestic >= hainanReplaceNeeded && hainanReplaceNeeded > 0n;
       if (!ratioQualified && effectiveDomestic < hainanReplaceNeeded) {
         const denomAfterAllHainan = judgeDenom - effectiveDomestic; // 全部普通境内料件换成海南自产后的分母
-        const minSalesAfterAllHainan = divCeilNonNeg(denomAfterAllHainan * 13n, 10n);
+        const minSalesAfterAllHainan = ceilToDp(divCeilNonNeg(denomAfterAllHainan * 13n, 10n), gapDp);
         remainingPriceGapAfterMaxHainan = minSalesAfterAllHainan > salesPrice ? minSalesAfterAllHainan - salesPrice : 0n;
       }
     }
@@ -1602,7 +1665,7 @@ if (typeof window !== 'undefined') { window.KB_DATA = KB_DATA; }
         title: '价格与料件资料完整',
         state: isDataIncomplete ? 'fail' : 'pass',
         detail: isDataIncomplete
-          ? '缺少内销价格或进口料件金额，暂不出具结论（参照官方椰浆粉案例口径）。'
+          ? (inputErrors.length ? `数据有误：${inputErrors.join('；')}。` : '缺少内销价格或进口料件金额，暂不出具结论（参照官方椰浆粉案例口径）。')
           : '进口料件、境内采购料件和内销价格齐备，可按公式计算。',
         policyId: 'P-158-4'
       },
@@ -1655,7 +1718,11 @@ if (typeof window !== 'undefined') { window.KB_DATA = KB_DATA; }
     const allCompliancePassed = complianceChecks.every((c) => c.state === 'pass');
     const failedChecks = complianceChecks.filter((c) => c.state === 'fail');
     const pendingChecks = complianceChecks.filter((c) => c.state === 'pending');
-    const ratioPctStr = formatScaled(effectiveDisplayRatio * 100n, 2);
+    const pctStr = (ratio, dp) => (ratioQualified
+      ? formatScaled(ratio * 100n, dp)
+      : formatScaled(floorToDp(ratio * 100n, dp), dp));
+    const gapPointsStr = formatScaled(ceilToDp(pctPointGap, 2), 2);
+    const ratioPctStr = pctStr(effectiveDisplayRatio, 2);
 
     // 综合状态：PASS | PENDING | RATIO_FAIL | COMPLIANCE_FAIL | BOTH_FAIL | INCOMPLETE
     let finalStatus;
@@ -1664,7 +1731,9 @@ if (typeof window !== 'undefined') { window.KB_DATA = KB_DATA; }
     if (isDataIncomplete) {
       finalStatus = 'INCOMPLETE';
       finalTitle = '资料不足，暂不出具结论';
-      finalSummary = '缺少内销价格或进口料件金额。资料不全时不作推算，请补全后重新计算。';
+      finalSummary = inputErrors.length
+        ? `以下数据需要更正：${inputErrors.join('；')}。资料有误时不作推算。`
+        : '缺少内销价格或进口料件金额。资料不全时不作推算，请补全后重新计算。';
     } else if (!effectiveRatioQualified && failedChecks.length) {
       finalStatus = 'BOTH_FAIL';
       finalTitle = '比例未达 30%，且存在不予免税情形';
@@ -1672,7 +1741,7 @@ if (typeof window !== 'undefined') { window.KB_DATA = KB_DATA; }
     } else if (!effectiveRatioQualified) {
       finalStatus = 'RATIO_FAIL';
       finalTitle = '加工增值率未达 30%，暂不能免征进口关税';
-      finalSummary = `精确值 ${formatScaled(effectiveDisplayRatio * 100n, 4)}%，距 30% 还差 ${formatScaled(pctPointGap, 2)} 个百分点。可参考下方差距测算调整价格或料件结构。`;
+      finalSummary = `精确值 ${pctStr(effectiveDisplayRatio, 4)}%，距 30% 还差 ${gapPointsStr} 个百分点。可参考下方差距测算调整价格或料件结构。`;
     } else if (failedChecks.length) {
       finalStatus = 'COMPLIANCE_FAIL';
       finalTitle = '比例已达 30%，但不能免征进口关税';
@@ -1688,8 +1757,8 @@ if (typeof window !== 'undefined') { window.KB_DATA = KB_DATA; }
     }
 
     // 7. 延伸 2：“真省多少钱”二线进口三税全账单对比
-    const finishedVatRate = divScaled(toScaled(input.finishedVatRate || '13'), 100n * SCALE);
-    const finishedConsRate = divScaled(toScaled(input.finishedConsRate || '0'), 100n * SCALE);
+    const finishedVatRate = divScaled(toScaled(orDefault(input.finishedVatRate, '13')), 100n * SCALE);
+    const finishedConsRate = divScaled(toScaled(orDefault(input.finishedConsRate, '0')), 100n * SCALE);
 
     // 方案 B（不免关税：按各进口料件原值与税率补缴进口三税，对应财关税12号第二条）
     const planB = importItems.reduce(
@@ -1743,11 +1812,11 @@ if (typeof window !== 'undefined') { window.KB_DATA = KB_DATA; }
 
     // 7B. 收益对比：同一批货“海南加工后内销” vs “料件直接进内地加工后销售”（不考虑合运分运）
     const ro = input.routeOptions || {};
-    const otherCost = toScaled(ro.otherCost || '0');
-    const citMainlandRate = divScaled(toScaled(ro.citRateMainland || '25'), 100n * SCALE);
+    const otherCost = toScaled(orDefault(ro.otherCost, '0'));
+    const citMainlandRate = divScaled(toScaled(orDefault(ro.citRateMainland, '25')), 100n * SCALE);
     const citHainanOn = Boolean(ro.citHainanOn);
     const citHainanRate = citHainanOn
-      ? divScaled(toScaled(ro.citRateHainan || '15'), 100n * SCALE)
+      ? divScaled(toScaled(orDefault(ro.citRateHainan, '15')), 100n * SCALE)
       : citMainlandRate;
     const exemptApplies = !isDataIncomplete && finalStatus === 'PASS';
     const exemptIfConfirmed = !isDataIncomplete && (finalStatus === 'PASS' || finalStatus === 'PENDING');
@@ -1807,6 +1876,7 @@ if (typeof window !== 'undefined') { window.KB_DATA = KB_DATA; }
       unitLabel,
       taxRoundDp,
       isDataIncomplete,
+      inputErrors,
       totals: {
         totalImport,
         totalDomesticGross,
@@ -1822,18 +1892,18 @@ if (typeof window !== 'undefined') { window.KB_DATA = KB_DATA; }
       domesticItems,
       ratio: {
         rawRatio,
-        rawRatioPctStr: formatScaled(rawRatio * 100n, 4) + '%',
-        displayPctStr: formatScaled(rawRatio * 100n, 2) + '%',
+        rawRatioPctStr: pctStr(rawRatio, 4) + '%',
+        displayPctStr: pctStr(rawRatio, 2) + '%',
         effectiveDisplayRatio,
-        effectiveDisplayPctStr: formatScaled(effectiveDisplayRatio * 100n, 2) + '%',
-        effectiveRawPctStr: formatScaled(effectiveDisplayRatio * 100n, 4) + '%',
+        effectiveDisplayPctStr: pctStr(effectiveDisplayRatio, 2) + '%',
+        effectiveRawPctStr: pctStr(effectiveDisplayRatio, 4) + '%',
         rawRatioWithoutHainan,
         judgeDenom,
         withoutHainanPctStr: formatScaled(rawRatioWithoutHainan * 100n, 2) + '%',
         qualified: ratioQualified,
         effectiveQualified: effectiveRatioQualified,
         pctPointGap,
-        pctPointGapStr: formatScaled(pctPointGap, 2)
+        pctPointGapStr: gapPointsStr
       },
       gaps: {
         minSalesNeeded,
@@ -1957,7 +2027,10 @@ if (typeof window !== 'undefined') { window.KB_DATA = KB_DATA; }
       const domTotal = toScaled(row.domesticMat || '0');
       const hnSelf = toScaled(row.hainanSelf || '0');
       const domItems = [];
-      if (domTotal > 0n) {
+      if (!isUsableAmount(row.domesticMat || '')) {
+        // 无法识别的金额原样交给引擎，由引擎判为资料有误，不按 0 放行
+        domItems.push({ name: '境内料件', amount: String(row.domesticMat), isTaxIncluded: false, vatRate: '13', isHainanSelfProduced: false });
+      } else if (domTotal > 0n) {
         if (hnSelf > 0n && hnSelf <= domTotal) {
           if (domTotal - hnSelf > 0n) {
             domItems.push({ name: '普通境内料件', amount: formatScaled(domTotal - hnSelf, 4), isTaxIncluded: false, vatRate: '13', isHainanSelfProduced: false });
@@ -4617,11 +4690,15 @@ var qrcode = function() {
   'use strict';
 
   const NUM = '(\\d+(?:\\.\\d+)?)';
+  const FX_WORD = '(?:美元|美金|欧元|港币|港元|日元|英镑|澳元|加元|新加坡元)';
+  const COUNT_WORD = '[罐吨件箱瓶包袋个只台套斤条盒支片头株粒桶卷张]';
 
   function toHalfWidth(s) {
     return String(s || '')
       .replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
-      .replace(/．/g, '.').replace(/％/g, '%').replace(/，/g, '，');
+      .replace(/．/g, '.').replace(/％/g, '%')
+      // 千分位：800,000 → 800000（只去掉数字之间、后接 3 位数字的逗号）
+      .replace(/(\d)[,，](?=\d{3}(?!\d))/g, '$1');
   }
 
   function cleanNum(v) {
@@ -4630,14 +4707,51 @@ var qrcode = function() {
     return /^\d+(\.\d+)?$/.test(s) ? s : null;
   }
 
-  /** 找出一段文字里的金额（万元 / 元） */
+  /** 十进制字符串乘以 10^k（字符串运算，不引入浮点误差） */
+  function shiftDec(v, k) {
+    const [i, f = ''] = String(v).split('.');
+    let digits = i + f;
+    let point = i.length + k;
+    if (point <= 0) { digits = '0'.repeat(1 - point) + digits; point = 1; }
+    if (point > digits.length) digits = digits.padEnd(point, '0');
+    let r = digits.slice(0, point) + (point < digits.length ? '.' + digits.slice(point) : '');
+    r = r.replace(/^0+(?=\d)/, '');
+    if (r.includes('.')) r = r.replace(/0+$/, '').replace(/\.$/, '');
+    return r || '0';
+  }
+  /** 两个非负十进制字符串相减，结果不小于 0（精确到 6 位小数） */
+  function decSub(a, b) {
+    const micro = (v) => BigInt(shiftDec(v, 6).split('.')[0] || '0');
+    const d = micro(a) - micro(b);
+    return d > 0n ? shiftDec(d.toString(), -6) : '0';
+  }
+  function convertUnit(v, from, to) {
+    if (!from || !to || from === to) return v;
+    return from === 'yuan' ? shiftDec(v, -4) : shiftDec(v, 4);
+  }
+
+  // “含运保费 2 万元”“其中关税 1 万元”这类金额已包含在前面的金额里，不单独计入
+  // 只认“含运保费 2 万”这种紧贴金额的说法；“含增值税的包材 22.6 万”“不含税 20 万”是料件本身
+  const INCLUDED_BEFORE = /(?<!不)(?:含|包括|包含|其中)\s*(?:运保费|运费|保险费|保费|运杂费|关税|税费|税款|增值税|消费税)\s*(?:为|是|约|共|计|:)?\s*$/;
+  // 同一句里第 2 个及以后的金额若是这些名目，不是料件
+  const NON_MATERIAL = /人工|加工费|工资|水电|电费|费用|制造成本|生产成本|价格|售价|利润|租金|房租|折旧|运费|税费|税款/;
+  const CORRECTION_TAIL = /(其实是?|实际上?是?|改为|改成|应该是|更正为?|修改为)$/;
+  /** 清理识别出的名称：去掉“含增值税的”前缀、“其实是”等尾巴；剩下泛称则返回 null */
+  function cleanName(nm) {
+    if (!nm) return null;
+    const s = nm.replace(/^不?含(?:增值)?税(?:的)?/, '').replace(CORRECTION_TAIL, '');
+    return s && !/^(采购|购买|买了?|的)$/.test(s) ? s : null;
+  }
+
+  /** 找出一段文字里的人民币金额（万元 / 元）；外币、数量（“2 万罐”）不算 */
   function moneyIn(seg) {
     const out = [];
-    const re = new RegExp(`${NUM}\\s*(万元|万|元|w|W)`, 'g');
+    const re = new RegExp(`${NUM}\\s*(万元|万|元|w|W)(?!\\s*${FX_WORD}|\\s*${COUNT_WORD})`, 'g');
     let m;
     while ((m = re.exec(seg))) {
       const unit = m[2] === '元' ? 'yuan' : 'wan';
-      out.push({ value: m[1], unit, index: m.index, end: re.lastIndex });
+      const included = INCLUDED_BEFORE.test(seg.slice(Math.max(0, m.index - 12), m.index));
+      out.push({ value: m[1], unit, index: m.index, end: re.lastIndex, included });
     }
     return out;
   }
@@ -4647,32 +4761,56 @@ var qrcode = function() {
   }
 
   const KW = {
-    sales: /内销|卖到内地|销往内地|卖给内地|卖去内地|运到内地卖|出岛销售|销售价|售价|卖价|卖了|卖出|内地售价|内销价/,
+    sales: /内销|卖到内地|销往内地|卖给内地|卖去内地|运到内地卖|出岛销售|出岛卖|出岛|销售给|卖给|售往|销往|销售价|售价|卖价|卖了|卖出|内地售价|内销价|销售额|销售收入/,
     hainan: /海南自产|岛内自产|海南本地产|海南产的|海南生产的/,
-    domestic: /境内|国内|内地采购|内地买|本地采购|岛内采购|辅料|包材|包装材料|礼盒|瓶子|采购/,
+    domPlace: /境内|国内|内地|本地|岛内|当地/,
+    domestic: /境内|国内|内地采购|内地买|本地|岛内采购|岛内买|辅料|包材|包装|礼盒|瓶子|采购|买了|购买/,
     imp: /进口|料件|原料|原材料|保税/,
-    taxIncl: /含税/
+    taxIncl: /(?<!不)含(?:增值)?税|税后价/
   };
+  const NEG = '(?:不|没有|没|未|无|并未|并不|尚未|还没有|还没)';
+  const FOUR = '(?:四类措施|关税配额|配额|反倾销|反补贴|保障措施|加征关税|贸易救济)';
+
+  /** 一段文字里第 i 个金额之前的名称（用于“A 20 万元和 B 8 万元”） */
+  function nameBetween(seg, monies, i) {
+    if (i === 0) return null;
+    const nm = seg.slice(monies[i - 1].end, monies[i].index)
+      .replace(/（[^）]*）|\([^)]*\)/g, '')
+      .replace(/^[\s、和及与,，]+|\s+$/g, '')
+      .replace(/^(还有|以及|另有|另外)/, '');
+    return /^[一-龥A-Za-z]{1,14}$/.test(nm) ? nm : null;
+  }
+  /** 第 i 个金额前面的文字是否表明它是人工、加工费、价格等非料件金额 */
+  function isNonMaterial(seg, monies, i) {
+    if (i === 0) return false;
+    const between = seg.slice(monies[i - 1].end, monies[i].index).replace(/（[^）]*）|\([^)]*\)/g, '');
+    return NON_MATERIAL.test(between);
+  }
 
   /**
    * 本地规则识别：返回与大模型同一结构的结果
    * { importItems:[{name,amount,dutyRate,hsCode}], domesticItems:[{name,amount,isHainanSelfProduced,isTaxIncluded}],
-   *   salesPrice, unitMode, productName, processingDesc, flags:{tiny,filed,encouraged,four,aeo} }
+   *   salesPrice, unitMode, productName, processingDesc, flags:{tiny,filed,encouraged,four,aeo}, warnings:[], correction }
    */
   function parseLocal(text) {
     const raw = toHalfWidth(text);
-    const res = { importItems: [], domesticItems: [], salesPrice: null, unitMode: null, productName: null, processingDesc: null, flags: {} };
+    const res = { importItems: [], domesticItems: [], salesPrice: null, unitMode: null, productName: null, processingDesc: null, flags: {}, warnings: [] };
     const units = [];
     const hsAll = raw.match(/(?<![\d.])\d{8}(?:\d{2})?(?![\d.]|\s*(万|元|%))/g) || [];
+    if (new RegExp(`${NUM}\\s*(?:千|百|万|百万|亿)?\\s*${FX_WORD}`).test(raw)) {
+      res.warnings.push('检测到外币金额：本工具按人民币计算，请按海关计征汇率换算成人民币后再输入，外币部分未计入。');
+    }
+    if (/其实|改为|改成|更正|应该是|修改为|纠正|不对/.test(raw)) res.correction = true;
 
-    const segs = raw.split(/[。；;\n]+|，(?=[^，]*?(?:进口|境内|国内|内地|海南|内销|卖|售|关税|另外|其中|还|编码))/).filter((s) => s && s.trim());
+    const segs = raw.split(/[。；;\n]+|，(?=[^，]*?(?:进口|境内|国内|内地|本地|海南|内销|卖|售|出岛|关税|另外|其中|还|编码))/).filter((s) => s && s.trim());
     let lastImport = null;
     let lastDomestic = null;
 
     segs.forEach((seg0) => {
       const seg = seg0.trim();
-      const monies = moneyIn(seg);
-      monies.forEach((m) => units.push(m.unit));
+      const all = moneyIn(seg);
+      const monies = all.filter((m) => !m.included);
+      all.forEach((m) => units.push(m.unit));
 
       if (KW.sales.test(seg) && monies.length) {
         // 取“内销/卖”关键词之后的第一个金额
@@ -4680,20 +4818,34 @@ var qrcode = function() {
         const after = monies.find((m) => m.index > kwIdx) || monies[monies.length - 1];
         res.salesPrice = { value: after.value, unit: after.unit };
         const before = seg.slice(0, kwIdx);
-        const prod = before.match(/(?:做成|加工成|制成|生产成|产成|成品是|产品是)([\u4e00-\u9fa5A-Za-z0-9]{2,14}?)(?:后|再|，|$)/) || seg.match(/(?:做成|加工成|制成)([\u4e00-\u9fa5A-Za-z]{2,14})/);
+        const prod = before.match(/(?:做成|加工成|制成|生产成|产成|成品是|产品是)([一-龥A-Za-z0-9]{2,14}?)(?:后|再|，|$)/) || seg.match(/(?:做成|加工成|制成)([一-龥A-Za-z]{2,14})/);
         if (prod) res.productName = prod[1];
         return;
       }
-      if (KW.hainan.test(seg) && monies.length) {
-        const name = (seg.match(/海南自产(?:的)?([\u4e00-\u9fa5]{2,10})/) || [])[1] || '海南自产货物';
-        const item = { name: name.replace(/\d.*$/, '') || '海南自产货物', amount: monies[0].value, unit: monies[0].unit, isHainanSelfProduced: true, isTaxIncluded: KW.taxIncl.test(seg) };
-        // “其中海南自产 X 万”：从上一笔境内料件中拆出
-        if (/其中/.test(seg) && lastDomestic) lastDomestic.minus = (lastDomestic.minus || 0) + Number(item.amount);
+      if (KW.hainan.test(seg) && all.length) {
+        const name = (seg.match(/海南自产(?:的)?([一-龥]{2,10})/) || [])[1] || '海南自产货物';
+        const m0 = all[0];
+        const item = { name: name.replace(/\d.*$/, '') || '海南自产货物', amount: m0.value, unit: m0.unit, isHainanSelfProduced: true, isTaxIncluded: KW.taxIncl.test(seg) };
+        // “其中海南自产 X”：从上一笔境内料件中拆出（单位换算后再相减）
+        if (/其中/.test(seg) && lastDomestic) (lastDomestic.minus = lastDomestic.minus || []).push(item);
         res.domesticItems.push(item);
         return;
       }
-      const isImp = KW.imp.test(seg) && !/(境内|国内|内地)采购/.test(seg);
-      if (isImp && monies.length) {
+      // 境内采购：提到境内/本地等地点且不是进口，或只出现采购类词语
+      const isDom = (KW.domPlace.test(seg) && !/进口|保税/.test(seg)) || (!KW.imp.test(seg) && KW.domestic.test(seg));
+      if (isDom && monies.length) {
+        const firstName = (seg.match(/(?:采购|买了?|购买)(?:的)?([一-龥A-Za-z]{2,14}?)\s*(?:（|\(|\d|共|合计|花了|$)/) || [])[1]
+          || (seg.match(/(?:境内|国内|内地|本地|岛内)(?:采购|买了?|购买)?(?:的)?([一-龥A-Za-z]{2,14}?)\s*(?:（|\(|\d|共|合计|花了)/) || [])[1];
+        monies.forEach((m, i) => {
+          if (isNonMaterial(seg, monies, i)) return;
+          const piece = seg.slice(i === 0 ? 0 : monies[i - 1].end, m.end);
+          const item = { name: cleanName(i === 0 ? firstName : nameBetween(seg, monies, i)) || '境内采购料件', amount: m.value, unit: m.unit, isHainanSelfProduced: false, isTaxIncluded: KW.taxIncl.test(monies.length > 1 ? piece : seg) };
+          res.domesticItems.push(item);
+          lastDomestic = item;
+        });
+        return;
+      }
+      if (KW.imp.test(seg) && monies.length) {
         // 一句中多个进口料件，按金额切分，每段内找关税率
         monies.forEach((m, i) => {
           const start = i === 0 ? 0 : monies[i - 1].end;
@@ -4701,23 +4853,13 @@ var qrcode = function() {
           const piece = seg.slice(start, end);
           const after = seg.slice(m.end, end);
           const duty = (after.match(/关税(?:税率|率)?(?:为|是)?\s*(\d+(?:\.\d+)?)\s*%/) || piece.match(/关税(?:税率|率)?(?:为|是)?\s*(\d+(?:\.\d+)?)\s*%/) || [])[1] || null;
-          let nm = (seg.slice(start, m.index).match(/(?:进口|保税进口)(?:的)?([\u4e00-\u9fa5A-Za-z]{1,14}?)(?:原料|料件)?\s*$/) || [])[1];
-          if (!nm && i > 0) {
-            nm = seg.slice(start, m.index).replace(/（[^）]*）|\([^)]*\)/g, '').replace(/^[\s、和及与,，]+|\s+$/g, '').replace(/^(还有|以及|另有)/, '');
-            if (!/^[\u4e00-\u9fa5A-Za-z]{1,14}$/.test(nm)) nm = null;
-          }
-          const item = { name: nm ? nm : '进口料件', amount: m.value, unit: m.unit, dutyRate: duty, hsCode: null };
+          const own = (seg.slice(start, m.index).match(/(?:进口|保税进口)(?:的)?([一-龥A-Za-z]{1,14}?)(?:原料|料件)?\s*$/) || [])[1];
+          if (!own && isNonMaterial(seg, monies, i)) return;
+          const nm = cleanName(own || nameBetween(seg, monies, i));
+          const item = { name: nm || '进口料件', amount: m.value, unit: m.unit, dutyRate: duty, hsCode: null };
           res.importItems.push(item);
           lastImport = item;
         });
-        return;
-      }
-      if (KW.domestic.test(seg) && monies.length) {
-        const nm = (seg.match(/(?:采购|买了?|购买)(?:的)?([\u4e00-\u9fa5A-Za-z]{2,14}?)\s*(?:\d|共|合计|花了|$)/) || [])[1]
-          || (seg.match(/(?:境内|国内|内地|本地|岛内)(?:采购|买了?|购买)?(?:的)?([\u4e00-\u9fa5A-Za-z]{2,14}?)\s*(?:\d|共|合计|花了)/) || [])[1];
-        const item = { name: nm || '境内采购料件', amount: monies[0].value, unit: monies[0].unit, isHainanSelfProduced: false, isTaxIncluded: KW.taxIncl.test(seg) };
-        res.domesticItems.push(item);
-        lastDomestic = item;
         return;
       }
       // 只说了关税率
@@ -4727,7 +4869,7 @@ var qrcode = function() {
     });
 
     if (!res.productName) {
-      const pm = raw.match(/(?:做成|加工成|制成|生产成|产成)([\u4e00-\u9fa5A-Za-z]{2,14}?)(?=[，,。；\s]|卖|后|再|内销|销往|$)/);
+      const pm = raw.match(/(?:做成|加工成|制成|生产成|产成)([一-龥A-Za-z]{2,14}?)(?=[，,。；\s]|卖|后|再|内销|销往|$)/);
       if (pm) res.productName = pm[1];
     }
     // 未被分句覆盖的关税率（如“关税12%”单独出现在句首）
@@ -4738,45 +4880,51 @@ var qrcode = function() {
     if (hsAll.length && res.importItems.length) {
       res.importItems.forEach((it, i) => { if (hsAll[i]) it.hsCode = hsAll[i]; });
     }
-    // “其中”拆分
+
+    // 单位：出现过“万”就统一为万元，纯“元”时按元；先换算单位，再做“其中”拆分
+    const anyWan = units.includes('wan');
+    res.unitMode = units.length ? (anyWan ? 'wan' : 'yuan') : null;
+    const target = anyWan ? 'wan' : 'yuan';
+    const conv = (it) => { it.amount = convertUnit(it.amount, it.unit, target); };
+    res.importItems.forEach(conv);
+    res.domesticItems.forEach(conv);
     res.domesticItems.forEach((it) => {
       if (it.minus) {
-        it.amount = String(Math.max(0, Number(it.amount) - it.minus));
+        it.amount = it.minus.reduce((acc, h) => decSub(acc, h.amount), it.amount);
         delete it.minus;
       }
     });
+    [...res.importItems, ...res.domesticItems].forEach((it) => { delete it.unit; });
     res.domesticItems = res.domesticItems.filter((it) => Number(it.amount) > 0);
+    if (res.salesPrice) res.salesPrice = convertUnit(res.salesPrice.value, res.salesPrice.unit, target);
 
-    // 单位：出现过“万”就统一为万元，纯“元”时按元
-    const anyWan = units.includes('wan');
-    res.unitMode = units.length ? (anyWan ? 'wan' : 'yuan') : null;
-    const conv = (v, u) => (anyWan && u === 'yuan' ? String(Number(v) / 10000) : v);
-    res.importItems.forEach((it) => { it.amount = conv(it.amount, it.unit); delete it.unit; });
-    res.domesticItems.forEach((it) => { it.amount = conv(it.amount, it.unit); delete it.unit; });
-    if (res.salesPrice) res.salesPrice = conv(res.salesPrice.value, res.salesPrice.unit);
-
-    // 条件
+    // 条件（先识别否定说法，再识别肯定说法）
     const f = res.flags;
-    if (/(仅|只|就是|只是|主要是)[^，。]{0,6}(贴标|分装|分拆|换包装|改包装|重新包装|组合包装|简单切割|简单研磨|稀释|掺水|混合|去壳)/.test(raw)) {
+    if (/(不属于|不是|并非|不算|非)(微小加工|简单加工)/.test(raw)) {
+      f.tiny = false;
+    } else if (/(仅|只|就是|只是|主要是)[^，。]{0,6}(贴标|分装|分拆|换包装|改包装|重新包装|组合包装|简单切割|简单研磨|稀释|掺水|混合|去壳)/.test(raw) || /(属于|是)微小加工/.test(raw)) {
       f.tiny = true;
       res.processingDesc = (raw.match(/(仅|只|就是|只是|主要是)[^，。]{0,20}/) || [])[0] || null;
     } else if (/深加工|实质性加工|实质加工|生产线|腌制|烘焙|烘烤|熟化|发酵|萃取|蒸煮|酶解|镶嵌|合成|灌装生产/.test(raw)) {
       f.tiny = false;
-      res.processingDesc = (raw.match(/(深加工|实质性加工|生产线|腌制|烘焙|烘烤|熟化|发酵|萃取|蒸煮|酶解|镶嵌|合成)[^，。]{0,16}/) || [])[0] || null;
+    }
+    if (f.tiny === false) {
+      res.processingDesc = (raw.match(/(深加工|实质性加工|生产线|腌制|烘焙|烘烤|熟化|发酵|萃取|蒸煮|酶解|镶嵌|合成)[^，。]{0,16}/) || [])[0] || res.processingDesc;
     }
     if (/(还没|没有|未|尚未)(备案|办备案)/.test(raw)) f.filed = false;
     else if (/已(经)?备案|备过案|有专用账册|已建账册/.test(raw)) f.filed = true;
-    if (/不(属于|是)鼓励类|纯贸易|贸易公司/.test(raw)) f.encouraged = false;
+    if (/(不属于|不是|并非|非)鼓励类/.test(raw)) f.encouraged = false;
+    else if (/纯贸易|贸易公司/.test(raw) && !/(不是|不属于|并非|不做|不搞)[^，。；]{0,4}(纯贸易|贸易公司)/.test(raw)) f.encouraged = false;
     else if (/鼓励类/.test(raw)) f.encouraged = true;
-    if (/不涉及(四类措施|配额|反倾销)/.test(raw)) f.four = false;
-    else if (/配额|反倾销|反补贴|保障措施|加征关税|贸易救济/.test(raw)) f.four = true;
-    if (/AEO|高级认证/i.test(raw)) f.aeo = true;
+    if (new RegExp(`${NEG}[^，。；]{0,4}${FOUR}`).test(raw)) f.four = false;
+    else if (new RegExp(FOUR).test(raw)) f.four = true;
+    if (/AEO|高级认证/i.test(raw) && !/(没有|还没|不是|未|非|尚未)[^，。；]{0,4}(AEO|高级认证)/i.test(raw)) f.aeo = true;
     return res;
   }
 
   /** 校验并规范化识别结果（大模型输出同样经过这里） */
   function normalizeExtraction(x) {
-    const out = { importItems: [], domesticItems: [], salesPrice: null, unitMode: null, productName: null, processingDesc: null, flags: {} };
+    const out = { importItems: [], domesticItems: [], salesPrice: null, unitMode: null, productName: null, processingDesc: null, flags: {}, warnings: [] };
     if (!x || typeof x !== 'object') return out;
     (Array.isArray(x.importItems) ? x.importItems : []).forEach((it) => {
       const amount = cleanNum(it && it.amount);
@@ -4807,6 +4955,8 @@ var qrcode = function() {
       if (fl[k] === true || fl[k] === false) out.flags[k] = fl[k];
     });
     if (x.noDomestic) out.noDomestic = true;
+    if (x.correction === true) out.correction = true;
+    out.warnings = (Array.isArray(x.warnings) ? x.warnings : []).filter((w) => typeof w === 'string').slice(0, 3).map((w) => w.slice(0, 80));
     return out;
   }
 
@@ -4829,15 +4979,31 @@ var qrcode = function() {
       sc.compliance = { isEncouraged: null, isFiledAndErp: null, isSubstantialProcessing: null, isFourMeasures: null, isAeo: false };
       sc.industryCode = 'TBD-00';
     }
-    if (ext.unitMode) sc.unitMode = ext.unitMode;
+    // 补充数据（不是新的一单且已有数据）时：金额换算到当前单位，不切换整单单位；
+    // 一律追加；说了“其实/改为/更正”才替换：同名项 → 唯一一项 → 整组
+    const hasExisting = Boolean((sc.importItems || []).length || (sc.domesticItems || []).length || cleanNum(sc.salesPrice));
+    const supplement = !fresh && hasExisting;
+    const to = supplement ? sc.unitMode : (ext.unitMode || sc.unitMode);
+    const cv = (v) => (supplement && ext.unitMode ? convertUnit(v, ext.unitMode, to) : v);
+    if (!supplement && ext.unitMode) sc.unitMode = ext.unitMode;
+    const merge = (cur, inc) => {
+      if (!supplement) return inc;
+      if (!ext.correction) return cur.concat(inc);
+      if (inc.length === 1) {
+        const i = cur.findIndex((o) => o.name === inc[0].name);
+        if (i >= 0) return cur.map((o, k) => (k === i ? inc[0] : o));
+        if (cur.length === 1) return inc;
+      }
+      return inc;
+    };
     if (ext.importItems.length) {
-      sc.importItems = ext.importItems.map((it) => ({ name: it.name, hsCode: it.hsCode || '', amount: it.amount, dutyRate: it.dutyRate || '', vatRate: '13', consRate: '0' }));
+      sc.importItems = merge(sc.importItems || [], ext.importItems.map((it) => ({ name: it.name, hsCode: it.hsCode || '', amount: cv(it.amount), dutyRate: it.dutyRate || '', vatRate: '13', consRate: '0' })));
     }
     if (ext.domesticItems.length) {
-      sc.domesticItems = ext.domesticItems.map((it) => ({ name: it.name, amount: it.amount, isTaxIncluded: it.isTaxIncluded, vatRate: '13', isHainanSelfProduced: it.isHainanSelfProduced }));
+      sc.domesticItems = merge(sc.domesticItems || [], ext.domesticItems.map((it) => ({ name: it.name, amount: cv(it.amount), isTaxIncluded: it.isTaxIncluded, vatRate: '13', isHainanSelfProduced: it.isHainanSelfProduced })));
     }
     if (ext.salesPrice) {
-      sc.salesPrice = ext.salesPrice;
+      sc.salesPrice = cv(ext.salesPrice);
       sc.compliance.isInfoComplete = true;
     }
     if (ext.productName) sc.productName = ext.productName;
@@ -4901,10 +5067,10 @@ var qrcode = function() {
       p: sc.productName || '', c: sc.companyName || '', u: sc.unitMode, i: sc.industryCode,
       m: (sc.importItems || []).map((it) => [it.name, it.hsCode || '', it.amount, it.dutyRate || '', it.vatRate || '13', it.fromUpstream ? 1 : 0]),
       d: (sc.domesticItems || []).map((it) => [it.name, it.amount, it.isTaxIncluded ? 1 : 0, it.vatRate || '13', it.isHainanSelfProduced ? 1 : 0]),
-      s: sc.salesPrice || '', v: sc.finishedVatRate || '13',
+      s: sc.salesPrice || '', v: sc.finishedVatRate || '13', q: sc.finishedConsRate || '0', x: sc.fxRate || '1',
       k: [sc.compliance.isEncouraged, sc.compliance.isFiledAndErp, sc.compliance.isSubstantialProcessing, sc.compliance.isFourMeasures, sc.compliance.isAeo ? 1 : 0],
       h: sc.chain && sc.chain.enabled ? [sc.chain.upstreamImport, sc.chain.upstreamDomestic, sc.chain.upstreamTransfer] : null,
-      r: sc.routeOptions ? [sc.routeOptions.otherCost, sc.routeOptions.citHainanOn ? 1 : 0] : null
+      r: sc.routeOptions ? [sc.routeOptions.otherCost, sc.routeOptions.citHainanOn ? 1 : 0, sc.routeOptions.citRateHainan || '15', sc.routeOptions.citRateMainland || '25'] : null
     };
     const json = JSON.stringify(slim);
     const b64 = typeof btoa === 'function'
@@ -4922,15 +5088,51 @@ var qrcode = function() {
     sc.productName = s.p || ''; sc.companyName = s.c || ''; sc.unitMode = s.u === 'yuan' ? 'yuan' : 'wan'; sc.industryCode = s.i || 'TBD-00';
     sc.importItems = (s.m || []).map((a) => ({ name: a[0], hsCode: a[1], amount: a[2], dutyRate: a[3], vatRate: a[4], consRate: '0', fromUpstream: a[5] === 1 }));
     sc.domesticItems = (s.d || []).map((a) => ({ name: a[0], amount: a[1], isTaxIncluded: a[2] === 1, vatRate: a[3], isHainanSelfProduced: a[4] === 1 }));
-    sc.salesPrice = s.s || ''; sc.finishedVatRate = s.v || '13';
+    sc.salesPrice = s.s || ''; sc.finishedVatRate = s.v || '13'; sc.finishedConsRate = s.q || '0'; sc.fxRate = s.x || '1';
     const k = s.k || [];
     sc.compliance = { isEncouraged: k[0], isFiledAndErp: k[1], isSubstantialProcessing: k[2], isFourMeasures: k[3], isAeo: k[4] === 1, isInfoComplete: Boolean(sc.salesPrice) };
     if (s.h) sc.chain = { enabled: true, upstreamImport: s.h[0], upstreamDomestic: s.h[1], upstreamTransfer: s.h[2] };
-    if (s.r) sc.routeOptions = Object.assign(sc.routeOptions || {}, { otherCost: s.r[0], citHainanOn: s.r[1] === 1 });
+    if (s.r) sc.routeOptions = Object.assign(sc.routeOptions || {}, { otherCost: s.r[0], citHainanOn: s.r[1] === 1, citRateHainan: s.r[2] || '15', citRateMainland: s.r[3] || '25' });
     return sc;
   }
 
-  const api = { parseLocal, normalizeExtraction, hasData, applyExtraction, missingSlot, nextConditionToAsk, detectIntent, encodeScenario, decodeScenario, cleanNum, CONDITION_ORDER };
+  /**
+   * 条件追问的文字回答：按每道题的问法解析，返回 'pass' | 'fail' | 'pend' | null（看不懂或是在提问）
+   * 例：四类措施问“是否涉及”，答“是”= 不满足；鼓励类问“是否属于”，答“是”= 满足
+   */
+  function parseConditionAnswer(key, text) {
+    const t = toHalfWidth(text).trim();
+    if (!t || /[?？]|怎么|如何|什么|为什么|哪些/.test(t)) return null;
+    if (/不确定|不清楚|不知道|不太清楚|说不准|待确认|不好说|不了解/.test(t)) return 'pend';
+    const neg = /^(不|没|否|未|无|还没|尚未|并不|并没)/;
+    const pos = /^(是|对|有|已|满足|属于|嗯|好的?|yes|y$)/i;
+    if (key === 'isFourMeasures') {
+      if (/(不|没有?|未|无|并不)涉及|不涉|^(没有?|无|否|不是|都不)/.test(t)) return 'pass';
+      if (/涉及|^(是|有|对)|配额|反倾销|反补贴|加征|贸易救济/.test(t)) return 'fail';
+      return null;
+    }
+    if (key === 'isSubstantialProcessing') {
+      if (/(不|并非)(是|属于)?(微小|简单)/.test(t)) return 'pass';
+      if (/(分装|贴标|换包装|改包装|分拆|组合包装|简单|微小|去壳|掺混)/.test(t)) return 'fail';
+      if (/实质|深加工|改变|加工成|生产|制造|^(是|对)/.test(t)) return 'pass';
+      return null;
+    }
+    if (neg.test(t)) return 'fail';
+    if (pos.test(t)) return 'pass';
+    if (key === 'isFiledAndErp' && /备案|账册/.test(t)) return /没|未|还/.test(t) ? 'fail' : 'pass';
+    return null;
+  }
+
+  /** 关税率回答：“35.6万那项12%，4万那项6%” → ['12','6']；“12” → ['12'] */
+  function parseRatesAnswer(text) {
+    const t = toHalfWidth(text);
+    const pcts = [...t.matchAll(/(\d+(?:\.\d+)?)\s*%/g)].map((m) => m[1]);
+    if (pcts.length) return pcts;
+    const bare = t.trim().match(/^(?:税率|关税)?\s*(\d+(?:\.\d+)?)\s*(?:个点)?$/);
+    return bare ? [bare[1]] : [];
+  }
+
+  const api = { parseLocal, normalizeExtraction, hasData, applyExtraction, missingSlot, nextConditionToAsk, detectIntent, encodeScenario, decodeScenario, cleanNum, convertUnit, parseConditionAnswer, parseRatesAnswer, CONDITION_ORDER };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   if (typeof window !== 'undefined') window.QGAgent = api;
 })(typeof window !== 'undefined' ? window : globalThis);
@@ -5763,8 +5965,9 @@ var qrcode = function() {
         <tbody>${rows.map((x) => {
           const r = x.result; const s = r.verdict.status; const meta = STATUS_META[s];
           const label = x.isNearThreshold ? '临界未达标' : meta.short;
-          const right = s === 'PASS' ? `<span class="pos">可免 ${formatScaled(r.taxes.dutySaved, 2)}</span>`
-            : (!r.ratio.qualified ? `差 ${formatScaled(r.gaps.priceGap, 2)}（提价）` : (s === 'PENDING' ? `待确认后可免 ${formatScaled(r.taxes.dutySaved, 2)}` : '不适用'));
+          const right = s === 'INCOMPLETE' ? `<span class="muted">${esc(r.inputErrors && r.inputErrors.length ? '数据有误' : '资料不全')}</span>`
+            : s === 'PASS' ? `<span class="pos">可免 ${formatScaled(r.taxes.dutySaved, 2)}</span>`
+            : (!r.ratio.qualified ? `差 ${formatScaled(r.gaps.priceGap, 4)}（提价）` : (s === 'PENDING' ? `待确认后可免 ${formatScaled(r.taxes.dutySaved, 2)}` : '不适用'));
           return `<tr>
             <td><strong>${esc(x.ticketNo)}</strong></td>
             <td>${esc(x.product)}<div class="muted">编码 ${esc(x.hsCode)}</div></td>
@@ -5980,7 +6183,7 @@ var qrcode = function() {
   }
 
   /* ---------------- 卡片 ---------------- */
-  function extractCard(ext, src) {
+  function extractCard(ext, src, supplement) {
     const u = ext.unitMode === 'yuan' ? '元' : '万元';
     const rows = [];
     ext.importItems.forEach((it) => rows.push(['进口料件', `${esc(it.name)}`, `${esc(it.amount)} ${u}${it.dutyRate ? `，关税 ${esc(it.dutyRate)}%` : ''}${it.hsCode ? `，编码 ${esc(it.hsCode)}` : ''}`]));
@@ -5992,11 +6195,15 @@ var qrcode = function() {
     if (ext.flags.filed === true) fl.push('已备案');
     if (ext.flags.filed === false) fl.push('尚未备案');
     if (ext.flags.four === true) fl.push('涉及四类措施');
+    if (ext.flags.four === false) fl.push('不涉及四类措施');
     if (ext.flags.encouraged === true) fl.push('鼓励类产业');
+    if (ext.flags.encouraged === false) fl.push('不属于鼓励类产业');
     return `
       <div class="card-title">我读到的数据</div>
       <table class="mini-tbl">${rows.map((r) => `<tr><td class="k">${r[0]}</td><td>${r[1]}</td><td class="r">${r[2]}</td></tr>`).join('')}</table>
       ${fl.length ? `<div class="card-note">另外识别到：${esc(fl.join('、'))}</div>` : ''}
+      ${(ext.warnings || []).map((w) => `<div class="card-note warn">${esc(w)}</div>`).join('')}
+      ${supplement ? '<div class="card-note">已追加到当前测算单；要改某一项可说“××其实是…万元”，或在逐项测算中修改。如果这是新的一单，请说“重新开始”或同时给出进口料件和内销价。</div>' : ''}
       <div class="card-actions"><button class="qr-link" data-act="goto" data-arg="workbench" type="button">有误？在逐项测算中修改</button></div>`;
   }
 
@@ -6136,7 +6343,7 @@ var qrcode = function() {
   function offlineExplain(res) {
     const u = res.unitLabel;
     const parts = [res.verdict.title + '。'];
-    if (!res.ratio.effectiveQualified) parts.push(`现在加工增值率是 ${res.ratio.effectiveRawPctStr}，要么内销价至少提高 ${money(res.gaps.priceGap, 2, u)}，要么料件成本至少降低 ${money(res.gaps.matReductionNeeded, 2, u)}。`);
+    if (!res.ratio.effectiveQualified) parts.push(`现在加工增值率是 ${res.ratio.effectiveRawPctStr}，要么内销价至少提高 ${money(res.gaps.priceGap, res.taxRoundDp, u)}，要么料件成本至少降低 ${money(res.gaps.matReductionNeeded, res.taxRoundDp, u)}。`);
     if (res.compliance.pendingChecks.length) parts.push(`还要确认：${res.compliance.pendingChecks.map((c) => c.title).join('、')}。`);
     const rc = res.routeComparison;
     parts.push(`条件都满足的话，这批货能免掉进口关税 ${money(res.taxes.planB_PayOnMaterial.duty, 2, u)}${rc.exemptIfConfirmed ? `，比在内地加工税后多得 ${money(rc.totalAfterTaxGain, 2, u)}` : ''}。最终以海关核定为准。`);
@@ -6219,16 +6426,17 @@ var qrcode = function() {
     if (!ext) ext = A.normalizeExtraction(A.parseLocal(text));
 
     if (!A.hasData(ext) && !Object.keys(ext.flags).length) {
-      post('bot', `<div class="card-note">${note ? esc(note) + '<br/>' : ''}没有读到金额。可以这样说：“进口原料 80 万元，关税 10%，境内采购辅料 20 万元，内销价 126.8 万元。”</div>`, { card: true });
+      post('bot', `<div class="card-note">${note ? esc(note) + '<br/>' : ''}${(ext.warnings || []).map((w) => esc(w) + '<br/>').join('')}没有读到金额。可以这样说：“进口原料 80 万元，关税 10%，境内采购辅料 20 万元，内销价 126.8 万元。”</div>`, { card: true });
       return;
     }
     const fresh = ext.importItems.length > 0 && Boolean(ext.salesPrice);
+    const supplement = !fresh && ag.caseActive && A.hasData(ext);
     if (fresh || !ag.caseActive) startCase(fresh);
     A.applyExtraction(state.scenario, ext, fresh);
     if (!fresh) { ag.ratioShown = false; ag.verdictShown = false; }
     if (ext.noDomestic && fresh) state.scenario.domesticItems = [];
     afterChange();
-    if (A.hasData(ext)) post('bot', (note ? `<div class="card-note warn">${esc(note)}</div>` : '') + extractCard(ext, src), { card: true, src });
+    if (A.hasData(ext)) post('bot', (note ? `<div class="card-note warn">${esc(note)}</div>` : '') + extractCard(ext, src, supplement), { card: true, src });
     proceed();
   }
 
@@ -6285,9 +6493,10 @@ var qrcode = function() {
           return;
         }
       } else {
-        const v = parseNumberAnswer(text);
-        if (v === null) { post('bot', '<div class="card-note">请输入一个税率，例如 12%。</div>', { card: true }); return; }
-        sc.importItems.forEach((it) => { if (!A.cleanNum(it.dutyRate)) it.dutyRate = v; });
+        const rates = A.parseRatesAnswer(text);
+        if (!rates.length) { post('bot', '<div class="card-note">请输入税率，例如 12%；有多项料件可以依次说，例如“12%、6%”。</div>', { card: true }); return; }
+        const missing = sc.importItems.filter((it) => !A.cleanNum(it.dutyRate));
+        missing.forEach((it, i) => { it.dutyRate = rates.length === 1 ? rates[0] : (rates[i] !== undefined ? rates[i] : ''); if (!it.dutyRate) it.dutyAsked = true; });
       }
       disableChoices(aw.msgId);
       ag.awaiting = null;
@@ -6316,7 +6525,7 @@ var qrcode = function() {
   }
 
   /* ---------------- 操作 ---------------- */
-  function snapshot() { ag.undo = clone(state.scenario); }
+  function snapshot() { if (!ag.undo) ag.undo = clone(state.scenario); }
 
   function applyPlan(kind) {
     const res = state.evalResult;
@@ -6326,7 +6535,10 @@ var qrcode = function() {
     let label = '';
     if (kind === 'price') {
       sc.salesPrice = trim4(res.gaps.minSalesNeeded);
-      label = `内销价提到 ${money(res.gaps.minSalesNeeded, 4, res.unitLabel)}`;
+      // 引擎复核兜底：照显示的数调整后必须达标
+      const step = toScaled(res.unitMode === 'wan' ? '0.0001' : '0.01');
+      for (let i = 0; i < 5 && !Engine.evaluateScenario(sc, KB).ratio.effectiveQualified; i++) sc.salesPrice = trim4(toScaled(sc.salesPrice) + step);
+      label = `内销价提到 ${sc.salesPrice} ${res.unitLabel}`;
     } else if (kind === 'mat') {
       const target = res.gaps.maxMatAllowed;
       const denom = res.ratio.judgeDenom;
@@ -6436,7 +6648,7 @@ var qrcode = function() {
         if (!ag.undo) return;
         state.scenario = ag.undo; ag.undo = null;
         afterChange();
-        post('bot', '<div class="card-note">已撤销试算，恢复到原来的数据。</div>', { card: true });
+        post('bot', '<div class="card-note">已撤销试算，恢复到试算前的数据。</div>', { card: true });
         post('bot', ratioCard(state.evalResult), { card: true, src: 'engine' });
         return suggestions(followups(state.evalResult));
       case 'benefit': if (needCase()) return; post('bot', benefitCard(res), { card: true, src: 'engine' }); return suggestions(followups(res));
@@ -6472,16 +6684,18 @@ var qrcode = function() {
       const intent = A.detectIntent(t);
       if (ag.awaiting && ag.awaiting.slot !== 'cond' && (intent === 'number' || intent === 'data' || /^\d/.test(t))) {
         const ext = A.normalizeExtraction(A.parseLocal(t));
-        const isFullCase = ext.importItems.length > 0 && Boolean(ext.salesPrice);
-        if (!isFullCase) { fillSlot(t); return; }
+        const labelled = ext.importItems.length > 0 || ext.domesticItems.length > 0 || Boolean(ext.salesPrice);
+        if (!labelled) { fillSlot(t); return; }
+        disableChoices(ag.awaiting.msgId);
+        ag.awaiting = null;
       }
       if (ag.awaiting && ag.awaiting.slot === 'cond' && intent !== 'data') {
-        const map = { pass: /^(是|有|已|满足|实质|不涉及|没有涉及)/, fail: /^(不是|没有|还没|未|不满足|只是|涉及)/ };
-        const val = map.fail.test(t) ? 'fail' : (map.pass.test(t) ? 'pass' : null);
-        if (val && !/[?？]/.test(t)) {
-          const key = ag.awaiting.key;
+        const key = ag.awaiting.key;
+        const val = A.parseConditionAnswer(key, t);
+        if (val) {
           disableChoices(ag.awaiting.msgId, val);
-          QG.views.workbench.setCondition(key, val);
+          if (val === 'pend') ag.skipped.push(key);
+          else QG.views.workbench.setCondition(key, val);
           ag.awaiting = null;
           afterChange();
           proceed();
@@ -6522,6 +6736,14 @@ var qrcode = function() {
   }
 
   /* ---------------- 右侧实时结论 ---------------- */
+  // 关税金额的措辞随结论状态变化：只有 PASS 才是“可免征”
+  const DUTY_LABEL = {
+    PASS: '可免征进口关税',
+    PENDING: '条件确认后可免征',
+    RATIO_FAIL: '达到 30% 后可免征',
+    COMPLIANCE_FAIL: '不予免征，应缴进口关税',
+    BOTH_FAIL: '不予免征，应缴进口关税'
+  };
   function renderLive(res) {
     const el = $('liveCard');
     const pill = $('liveStrip');
@@ -6554,8 +6776,8 @@ var qrcode = function() {
         ${row('结论二：其他条件', res.compliance.failedChecks.length ? `${res.compliance.failedChecks.length} 项不满足` : (res.compliance.pendingChecks.length ? `${res.compliance.pendingChecks.length} 项待确认` : '均已满足'), res.compliance.failedChecks.length ? 'bad' : (res.compliance.pendingChecks.length ? 'pend' : 'ok'))}
         ${res.isDataIncomplete ? '' : (res.ratio.effectiveQualified
           ? row('安全边际', `内销价可降 ${money(res.totals.salesPrice - res.gaps.minSalesNeeded > 0n ? res.totals.salesPrice - res.gaps.minSalesNeeded : 0n, 2, u)}`)
-          : row('离 30% 还差', `提价 ${money(res.gaps.priceGap, 2, u)}`, 'bad'))}
-        ${res.isDataIncomplete ? '' : row('可免征进口关税', money(res.taxes.planB_PayOnMaterial.duty, 2, u))}
+          : row('离 30% 还差', `提价 ${money(res.gaps.priceGap, res.taxRoundDp, u)}`, 'bad'))}
+        ${res.isDataIncomplete ? '' : row(DUTY_LABEL[res.verdict.status] || '进口关税', money(res.taxes.planB_PayOnMaterial.duty, 2, u), res.verdict.status === 'PASS' ? 'ok' : '')}
         ${res.isDataIncomplete || !rc.exemptIfConfirmed ? '' : row('比内地加工税后多得', signed(rc.totalAfterTaxGain, 2, u), 'ok')}
       </div>
       <div class="live-actions">
@@ -6609,8 +6831,10 @@ var qrcode = function() {
     const m = location.hash.match(/^#c=([A-Za-z0-9_-]+)/);
     if (!m) return false;
     try {
-      const sc = A.decodeScenario(m[1], QG.ensureDefaults(QG.blankScenario()));
-      state.scenario = QG.ensureDefaults(sc);
+      const sc = QG.ensureDefaults(A.decodeScenario(m[1], QG.ensureDefaults(QG.blankScenario())));
+      const check = Engine.evaluateScenario(sc, KB);
+      if (check.inputErrors && check.inputErrors.length) throw new Error(check.inputErrors.join('；'));
+      state.scenario = sc;
       state.activeScenarioId = 'CUSTOM';
       ag.caseActive = true; ag.ratioShown = true; ag.verdictShown = true;
       afterChange();

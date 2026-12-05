@@ -13,8 +13,8 @@
 ## 常用命令
 
 ```bash
-npm run all     # 生成知识库（无原始资料则跳过）→ 34 项测试 → 打包 → 浏览器冒烟测试
-npm test        # 计算引擎 24 项 + 智能测算 10 项
+npm run all     # 生成知识库（无原始资料则跳过）→ 59 项测试 → 打包 → 浏览器冒烟测试
+npm test        # 计算引擎 34 项 + 智能测算 25 项
 npm run build   # 生成 dist/index.html、dist/mobile.html，并同步到 docs/
 npm run smoke   # 电脑版 + 手机版冒烟测试（需 Playwright；SMOKE_REQUIRED=1 时缺失即失败）
 ```

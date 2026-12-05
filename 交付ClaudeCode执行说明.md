@@ -9,7 +9,7 @@
 
 1. 解压：把 %USERPROFILE%\Downloads\qiongguan-zhisuan.zip 解压到 %USERPROFILE%\GitHub项目\qiongguan-zhisuan（目录已存在且非空就先停下来问我）。进入该目录，先完整阅读 CLAUDE.md、开发文档\手机版实现规格.md、交付ClaudeCode执行说明.md。
 2. 环境检查：node -v（需 18+）、python --version（需 3.10+）、gh auth status（应为 codefarmerman，已登录）。如缺 Playwright，执行 python -m pip install playwright 和 python -m playwright install chromium。
-3. 测试与构建：设置环境变量 SMOKE_REQUIRED=1 后运行 npm run all，要求：计算引擎 24 项、智能测算 10 项全部通过，浏览器冒烟测试（电脑版 + 手机版）通过。任何一项失败先修复再继续，并告诉我改了什么。
+3. 测试与构建：设置环境变量 SMOKE_REQUIRED=1 后运行 npm run all，要求：计算引擎 34 项、智能测算 25 项全部通过，浏览器冒烟测试（电脑版 + 手机版）通过。任何一项失败先修复再继续，并告诉我改了什么。
 4. 安全检查：git init 之后、首次提交之前，确认仓库内没有任何真实 API 密钥（git grep -nE "sk-[0-9a-f]{20,}" 必须无结果）、没有 materials 目录、没有 node_modules。
 5. 发布：用 codefarmerman 账号新建公开仓库 qiongguan-zhisuan 并推送 main 分支；开启 GitHub Pages，来源为 main 分支 /docs 目录；把仓库主页设为 https://codefarmerman.github.io/qiongguan-zhisuan/。具体命令见“交付ClaudeCode执行说明.md”第三节。
 6. 线上验收：等 Pages 构建完成后，确认 / 和 /mobile.html 均返回 200；按“手机版实现规格.md”第 9 节 M1–M10 逐项检查（可用 Playwright 对线上地址跑 390×844 和 1280×800 两种尺寸），把结果列成表给我。
