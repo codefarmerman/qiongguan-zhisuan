@@ -1,0 +1,16 @@
+{
+  "name": "qiongguan-zhisuan",
+  "version": "2.1.0",
+  "private": true,
+  "description": "琼关智算：海南自贸港加工增值免关税测算（CodeLand T001，单文件离线 HTML，含手机版）",
+  "scripts": {
+    "kb": "node scripts/py.js scripts/extract_kb.py",
+    "test": "node tests/test_engine.js && node tests/test_agent.js",
+    "build": "node scripts/py.js scripts/build_singlefile.py",
+    "smoke": "node scripts/py.js tests/smoke_browser.py",
+    "all": "npm run kb && npm test && npm run build && npm run smoke"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

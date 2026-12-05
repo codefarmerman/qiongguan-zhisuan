@@ -1,0 +1,412 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#12304A" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="琼关智算" />
+  <title>琼关智算 · 海南自贸港加工增值免关税测算（T001）</title>
+  <!-- INLINE_CSS_PLACEHOLDER -->
+</head>
+<body>
+  <header class="masthead">
+    <div class="masthead-inner">
+      <div class="brand">
+        <svg class="brand-seal" width="34" height="34" viewBox="0 0 34 34" aria-hidden="true">
+          <circle cx="17" cy="17" r="15.5" fill="none" stroke="currentColor" stroke-width="1.6"/>
+          <circle cx="17" cy="17" r="12" fill="none" stroke="currentColor" stroke-width="0.8" stroke-dasharray="1.6 1.8"/>
+          <text x="17" y="21.5" text-anchor="middle" font-size="12" font-weight="700" fill="currentColor" font-family="'Songti SC','STSong','SimSun',serif">琼</text>
+        </svg>
+        <div>
+          <div class="brand-name">琼关智算</div>
+          <div class="brand-sub">海南自贸港加工增值免关税测算 · 题目 T001 · 登岛海霸王</div>
+        </div>
+      </div>
+      <div class="masthead-actions">
+        <button id="btnOpenAI" class="btn btn-ghost-light" type="button">
+          <span id="aiStatusDot" class="status-dot" aria-hidden="true"></span>
+          <span id="aiStatusLabel">离线模式</span>
+        </button>
+        <button id="btnQuickPrint" class="btn btn-ghost-light" type="button">打印测算底稿</button>
+      </div>
+    </div>
+    <nav class="tabbar" role="tablist" aria-label="功能">
+      <div class="tabbar-inner">
+        <button class="tab active" data-view="agent" role="tab" aria-selected="true"><svg class="tab-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3h11A2.5 2.5 0 0 1 20 5.5v8a2.5 2.5 0 0 1-2.5 2.5H10l-4.2 3.6c-.5.4-1.3.1-1.3-.6V16A2.5 2.5 0 0 1 4 13.5z"/><path d="M8.5 8.5h7M8.5 11.5h4.5"/></svg><span class="tab-l">智能测算</span><span class="tab-s">测算</span></button>
+        <button class="tab" data-view="workbench" role="tab" aria-selected="false"><svg class="tab-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="4.5" y="3" width="15" height="18" rx="2.5"/><path d="M8.5 8h7M8.5 12h7M8.5 16h4"/></svg><span class="tab-l">逐项测算</span><span class="tab-s">逐项</span></button>
+        <button class="tab" data-view="benefit" role="tab" aria-selected="false"><svg class="tab-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h16"/><path d="M7 16v-4M12 16V8M17 16V5"/></svg><span class="tab-l">收益对比</span><span class="tab-s">收益</span></button>
+        <button class="tab" data-view="compliance" role="tab" aria-selected="false"><svg class="tab-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4.5A1.5 1.5 0 0 1 6.5 3H19v15H6.5A1.5 1.5 0 0 0 5 19.5z"/><path d="M5 19.5A1.5 1.5 0 0 0 6.5 21H19"/><path d="M9 8h6"/></svg><span class="tab-l">办理清单与政策依据</span><span class="tab-s">依据</span></button>
+        <button class="tab" data-view="batch" role="tab" aria-selected="false"><svg class="tab-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4" width="17" height="16" rx="2"/><path d="M3.5 9.5h17M3.5 15h17M9.5 4v16"/></svg><span class="tab-l">批量测算</span><span class="tab-s">批量</span></button>
+        <button class="tab" data-view="audit" role="tab" aria-selected="false"><svg class="tab-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h7l5 5v11.5A1.5 1.5 0 0 1 17.5 21h-10A1.5 1.5 0 0 1 6 19.5v-15A1.5 1.5 0 0 1 7.5 3z"/><path d="M14 3v5h5M9 13h6M9 17h6"/></svg><span class="tab-l">核验与底稿</span><span class="tab-s">底稿</span></button>
+      </div>
+    </nav>
+  </header>
+
+  <div class="notice no-print">
+    <div class="notice-inner">
+      演示企业与货单均为虚构数据，P1–P4 取自官方配套练习表。结果仅供测算练习，不构成报关、审价或税务意见。主要依据：海关总署公告 2025 年第 158 号、财关税〔2025〕12 号、13 号、琼府办〔2025〕34 号。
+    </div>
+  </div>
+
+  <main class="page">
+    <!-- ============ 测算与结论 ============ -->
+    <section id="view-agent" class="view active" aria-label="智能测算">
+      <div class="agent">
+        <div class="chat">
+          <div class="chat-head">
+            <div class="chat-head-l">
+              <h1 class="chat-title">这批货卖到内地，能不能免关税？</h1>
+              <button id="liveStrip" class="live-strip" type="button" aria-haspopup="dialog" aria-controls="liveCard"></button>
+            </div>
+            <div class="chat-tools no-print">
+              <button id="btnLlmSetup" class="btn btn-quiet btn-sm" type="button"><span id="llmDot" class="status-dot"></span><span id="llmLabel">接入大模型</span></button>
+              <button id="btnAgentReset" class="btn btn-quiet btn-sm" type="button">重新开始</button>
+            </div>
+          </div>
+          <div id="chatLog" class="chat-stream" aria-live="polite" data-smoke="对话区"></div>
+          <div id="chatSuggest" class="suggest"></div>
+          <form id="chatForm" class="composer" autocomplete="off">
+            <textarea id="chatInput" class="composer-input" rows="2" placeholder="描述这批货，或问一个政策问题" aria-label="输入"></textarea>
+            <button class="btn btn-primary composer-send" type="submit">发送</button>
+          </form>
+        </div>
+        <aside id="liveCard" class="live" aria-label="本单结论"></aside>
+      </div>
+    </section>
+
+    <section id="view-workbench" class="view" aria-label="逐项测算">
+      <div class="case-picker no-print">
+        <div class="case-picker-head">
+          <span class="case-picker-title">载入案例</span>
+          <button id="btnBlankCase" class="link-btn" type="button">新建空白测算</button>
+        </div>
+        <div id="scenarioChips" class="case-groups"></div>
+        <div id="scenarioNoteBadge" class="case-note"></div>
+      </div>
+
+      <div class="workbench">
+        <!-- 左：申报单式录入 -->
+        <div class="form-sheet">
+          <section class="sheet-block">
+            <header class="sheet-head">
+              <span class="sheet-no">1</span>
+              <div class="sheet-title-wrap">
+                <h2 class="sheet-title">企业与货物</h2>
+              </div>
+              <button class="cite" data-cite="P-158-3" type="button">第三条</button>
+            </header>
+            <div class="grid-2">
+              <label class="field">
+                <span class="field-label">企业名称</span>
+                <input id="inpCompanyName" class="input" type="text" placeholder="演示请注明“虚构数据”" />
+              </label>
+              <label class="field">
+                <span class="field-label">制成品名称</span>
+                <input id="inpProductName" class="input" type="text" placeholder="如：风干牛肉干" />
+              </label>
+            </div>
+            <label class="field">
+              <span class="field-label">所属产业 <button class="cite" data-cite="P-227-CAT" type="button">鼓励类目录</button></span>
+              <select id="selIndustry" class="input"></select>
+            </label>
+            <div class="grid-3">
+              <label class="field">
+                <span class="field-label">金额单位</span>
+                <select id="selUnitMode" class="input">
+                  <option value="wan">人民币万元</option>
+                  <option value="yuan">人民币元</option>
+                </select>
+              </label>
+              <label class="field">
+                <span class="field-label">进口料件汇率</span>
+                <input id="inpFxRate" class="input num" type="number" step="0.0001" min="0.0001" value="1" />
+              </label>
+              <label class="field">
+                <span class="field-label">制成品增值税率 %</span>
+                <input id="inpFinishedVat" class="input num" type="number" step="1" min="0" max="50" value="13" />
+              </label>
+            </div>
+          </section>
+
+          <section class="sheet-block">
+            <header class="sheet-head">
+              <span class="sheet-no">2</span>
+              <div class="sheet-title-wrap">
+                <h2 class="sheet-title">进口料件</h2>
+                <p class="sheet-desc">按成交价加运抵境内起卸前的运保费（到岸价）填写</p>
+              </div>
+              <button class="cite" data-cite="P-158-4" type="button">第四条</button>
+            </header>
+            <div id="importItemsList" class="rows"></div>
+            <button id="btnAddImport" class="btn btn-quiet btn-sm" type="button">添加进口料件</button>
+          </section>
+
+          <section class="sheet-block">
+            <header class="sheet-head">
+              <span class="sheet-no">3</span>
+              <div class="sheet-title-wrap">
+                <h2 class="sheet-title">境内采购料件</h2>
+                <p class="sheet-desc">按不含国内增值税的到厂价计入；经认定的海南自产货物可扣除</p>
+              </div>
+              <button class="cite" data-cite="P-HN-34" type="button">琼府办34号</button>
+            </header>
+            <div id="domesticItemsList" class="rows"></div>
+            <p id="domesticEmptyHint" class="hint" hidden>没有境内采购料件时按 0 计算。加工中必然消耗、不增加重量的风味辅料（如腌制用葱姜蒜）是否计入，可参考 <button class="cite" data-cite="P-MEDIA-RMRB" type="button">人民日报个案</button>，以主管海关意见为准。</p>
+            <button id="btnAddDomestic" class="btn btn-quiet btn-sm" type="button">添加境内料件</button>
+          </section>
+
+          <section class="sheet-block">
+            <header class="sheet-head">
+              <span class="sheet-no">4</span>
+              <div class="sheet-title-wrap">
+                <h2 class="sheet-title">内销价格</h2>
+                <p class="sheet-desc">向内地销售的成交价格</p>
+              </div>
+            </header>
+            <div class="grid-2">
+              <label class="field">
+                <span class="field-label">制成品内销价格</span>
+                <span class="input-unit-wrap">
+                  <input id="inpSalesPrice" class="input input-lg num" type="number" step="0.01" min="0" placeholder="未填写则不出结论" />
+                  <span id="lblSalesUnit" class="input-unit">万元</span>
+                </span>
+              </label>
+              <label class="field">
+                <span class="field-label">制成品消费税率 %</span>
+                <span class="input-unit-wrap">
+                  <input id="inpFinishedCons" class="input input-lg num" type="number" step="0.5" min="0" max="60" value="0" />
+                  <span class="input-unit">%</span>
+                </span>
+              </label>
+            </div>
+          </section>
+
+          <section class="sheet-block">
+            <header class="sheet-head">
+              <span class="sheet-no">5</span>
+              <div class="sheet-title-wrap">
+                <h2 class="sheet-title">其他免税条件</h2>
+                <p class="sheet-desc">未确认的一律按“待确认”处理，不默认满足</p>
+              </div>
+              <button class="cite" data-cite="P-158-11" type="button">第十一条</button>
+            </header>
+            <div id="conditionRows" class="cond-list"></div>
+          </section>
+        </div>
+
+        <!-- 右：结论 -->
+        <div class="result-col">
+          <div id="verdictHero" class="verdict" data-smoke="结论横幅"></div>
+          <div id="benefitTeaser" class="panel panel-accent"></div>
+          <div class="conclusions">
+            <div id="conclusionRatioCard" class="panel" data-smoke="结论一"></div>
+            <div id="conclusionComplianceCard" class="panel" data-smoke="结论二"></div>
+          </div>
+          <div class="panel">
+            <header class="panel-head">
+              <h3 class="panel-title">离 30% 还差多少</h3>
+              <button class="cite" data-cite="P-158-4" type="button">计价规则</button>
+            </header>
+            <div id="costStructureViz"></div>
+            <div id="gapAnalysisBox"></div>
+            <div id="sensitivitySimulator" class="no-print"></div>
+          </div>
+          <div class="panel">
+            <header class="panel-head">
+              <h3 class="panel-title">合规的达标路径</h3>
+            </header>
+            <div id="hainanSelfOptimizerBody"></div>
+            <div id="chainAccumulatorBody"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ 收益对比 ============ -->
+    <section id="view-benefit" class="view" aria-label="收益对比">
+      <div class="view-intro">
+        <h2 class="view-title">同一批货，在海南加工后卖到内地，比料件直接进内地加工多赚多少</h2>
+        <p class="view-desc">两条路线的料件、加工费用和售价相同，只比较税负差异；不考虑合运分运。进口环节增值税对一般纳税人可抵扣，不计入收益。</p>
+      </div>
+      <div class="benefit-layout">
+        <aside class="panel benefit-options">
+          <h3 class="panel-title">测算假设</h3>
+          <label class="field">
+            <span class="field-label">加工费用及其他成本（人工、水电、制造费用等）</span>
+            <span class="input-unit-wrap">
+              <input id="inpOtherCost" class="input num" type="number" step="0.01" min="0" value="0" />
+              <span class="input-unit js-unit">万元</span>
+            </span>
+            <span class="field-help">两条路线相同；只影响所得税计算，不影响关税收益。</span>
+          </label>
+          <label class="field">
+            <span class="field-label">内地企业所得税税率 %</span>
+            <input id="inpCitMainland" class="input num" type="number" step="0.5" min="0" max="40" value="25" />
+          </label>
+          <div class="field">
+            <label class="check-line">
+              <input id="chkCitHainan" type="checkbox" />
+              <span>计入海南鼓励类产业企业 15% 企业所得税（可选）</span>
+            </label>
+            <span class="field-help">须注册在海南并实质性运营、符合主营业务等条件，政策延续至 2027 年底。<button class="cite" data-cite="P-CIT-15" type="button">财税〔2025〕3号</button></span>
+            <label class="field field-inline">
+              <span class="field-label">海南适用税率 %</span>
+              <input id="inpCitHainan" class="input num input-xs" type="number" step="0.5" min="0" max="40" value="15" />
+            </label>
+          </div>
+          <div class="field">
+            <span class="field-label">二线进口环节增值税、消费税计税基础 <button class="cite" data-cite="P-TAXBASE" type="button">说明</button></span>
+            <div class="segmented" role="radiogroup" aria-label="计税基础">
+              <button class="seg active" data-taxbase="material" type="button" role="radio" aria-checked="true">进口料件价格（默认）</button>
+              <button class="seg" data-taxbase="finished" type="button" role="radio" aria-checked="false">制成品内销价格（对照）</button>
+            </div>
+            <span class="field-help">待海关书面确认（缺口 G-009）；不影响关税收益结论。</span>
+          </div>
+        </aside>
+        <div class="benefit-main" id="benefitBody"></div>
+      </div>
+    </section>
+
+    <!-- ============ 办理清单与政策依据 ============ -->
+    <section id="view-compliance" class="view" aria-label="办理清单与政策依据">
+      <div class="two-col">
+        <div class="panel">
+          <header class="panel-head">
+            <h3 class="panel-title">下一步怎么办</h3>
+            <button class="cite" data-cite="P-158-7" type="button">第七、八条</button>
+          </header>
+          <p class="panel-desc">根据当前测算结果生成。</p>
+          <div id="actionChecklistBody"></div>
+        </div>
+        <div class="panel">
+          <header class="panel-head">
+            <h3 class="panel-title">查征税商品清单</h3>
+            <button class="cite" data-cite="P-13-LIST" type="button">财关税13号</button>
+          </header>
+          <p class="panel-desc">离线收录附件 1 全部 2,323 个 8 位编码。输入编码或品名，可将结果带入测算。</p>
+          <div class="search-row">
+            <input id="inpHsSearch" class="input" type="text" placeholder="如 02023000、咖啡、小麦" />
+            <button id="btnClearHsSearch" class="btn btn-quiet btn-sm" type="button">清空</button>
+          </div>
+          <div id="hsSearchResults"></div>
+        </div>
+      </div>
+      <div class="panel">
+        <header class="panel-head">
+          <h3 class="panel-title">政策条文</h3>
+          <input id="inpPolicyFilter" class="input input-search" type="search" placeholder="筛选：累计、自产、微小加工…" />
+        </header>
+        <div id="policyLibraryGrid" class="policy-grid"></div>
+      </div>
+      <div class="panel">
+        <header class="panel-head">
+          <h3 class="panel-title">尚未确认的口径</h3>
+        </header>
+        <p class="panel-desc">以下事项公开资料无法确认，工具中已标注假设，正式办理前应向主管部门核实。</p>
+        <div id="knownGapsTableBody"></div>
+      </div>
+    </section>
+
+    <!-- ============ 批量测算 ============ -->
+    <section id="view-batch" class="view" aria-label="批量测算">
+      <div id="batchKpiBar" class="kpi-row"></div>
+      <div class="panel">
+        <header class="panel-head">
+          <div>
+            <h3 class="panel-title">多票货物批量测算（虚构台账）</h3>
+            <p class="panel-desc">可上传 CSV；点“载入”把单票带回测算页。缺少条件列的按“待确认”处理。</p>
+          </div>
+          <div class="btn-group no-print">
+            <label class="btn btn-quiet btn-sm file-btn">上传 CSV<input id="inpBatchCsvFile" type="file" accept=".csv" hidden /></label>
+            <button id="btnDownloadBatchTpl" class="btn btn-quiet btn-sm" type="button">下载模板</button>
+            <button id="btnExportBatchResult" class="btn btn-primary btn-sm" type="button">导出结果</button>
+          </div>
+        </header>
+        <div class="filter-row no-print" role="radiogroup" aria-label="筛选">
+          <button class="seg active batch-filter" data-filter="ALL" type="button">全部</button>
+          <button class="seg batch-filter" data-filter="PASS" type="button">可免关税</button>
+          <button class="seg batch-filter" data-filter="NEAR" type="button">临界（27%–30%）</button>
+          <button class="seg batch-filter" data-filter="FAIL" type="button">不能免税或待确认</button>
+        </div>
+        <div id="batchTableContainer"></div>
+      </div>
+    </section>
+
+    <!-- ============ 核验与底稿 ============ -->
+    <section id="view-audit" class="view" aria-label="核验与底稿">
+      <button class="m-only m-link-card" data-goto="batch" type="button"><span><strong>批量测算</strong><span class="m-link-sub">一次测算多票货物，建议在电脑上使用</span></span><span aria-hidden="true">›</span></button>
+      <div class="two-col">
+        <div class="panel">
+          <header class="panel-head">
+            <h3 class="panel-title">官方练习表 P1–P4 复算</h3>
+          </header>
+          <p class="panel-desc">每次打开页面时由计算引擎现场重算。</p>
+          <div id="officialVerificationMatrix"></div>
+        </div>
+        <div class="panel">
+          <header class="panel-head">
+            <h3 class="panel-title">政策实施公开数据</h3>
+          </header>
+          <p class="panel-desc">来源：官方配套数据包（人民日报、海口海关公开数据）。</p>
+          <div id="officialStatsPanel"></div>
+        </div>
+      </div>
+      <div class="panel">
+        <header class="panel-head">
+          <h3 class="panel-title">测算底稿（A4）</h3>
+          <button id="btnPrintAudit" class="btn btn-primary btn-sm no-print" type="button">打印或存为 PDF</button>
+        </header>
+        <div id="auditReportContent"></div>
+      </div>
+    </section>
+  </main>
+
+  <div id="sheetBackdrop" class="backdrop sheet-backdrop"></div>
+  <!-- 大模型设置抽屉 -->
+  <div id="drawerBackdrop" class="backdrop"></div>
+  <aside id="aiDrawer" class="drawer" aria-label="接入大模型" aria-hidden="true">
+    <header class="drawer-head">
+      <div>
+        <div class="drawer-title">接入大模型</div>
+        <div class="drawer-sub">用于听懂描述、回答政策问题、讲解结论。所有数字仍由计算引擎计算。</div>
+      </div>
+      <button id="btnCloseAI" class="icon-btn" type="button" aria-label="关闭">×</button>
+    </header>
+    <div class="drawer-body">
+      <section class="drawer-sec">
+        <div class="drawer-sec-title">当前状态 <span id="cfgModePill" class="tag tag-neutral">离线</span></div>
+        <p class="field-help">不接入也能完整使用：本地规则识别描述、本地条文检索。接入后识别更准、可以口语问答。</p>
+        <label class="field"><span class="field-label">接口地址</span><input id="aiBaseUrl" class="input" type="text" placeholder="https://api.deepseek.com" /></label>
+        <label class="field"><span class="field-label">模型</span><input id="aiModel" class="input" type="text" placeholder="deepseek-chat" /></label>
+        <label class="field"><span class="field-label">API 密钥</span><input id="aiApiKey" class="input" type="password" autocomplete="off" placeholder="sk-…" /></label>
+        <p class="field-help">密钥只保存在这台电脑的浏览器里，不上传到任何服务器（请求直接发往上面的接口地址），也不在代码仓库中。演示结束后可点“清除密钥”。</p>
+        <div class="btn-row">
+          <button id="btnSaveAiCfg" class="btn btn-primary btn-sm" type="button">保存并测试连接</button>
+          <button id="btnClearAiKey" class="btn btn-quiet btn-sm" type="button">清除密钥</button>
+        </div>
+        <p id="aiTestResult" class="field-help"></p>
+      </section>
+    </div>
+  </aside>
+
+  <!-- 条文弹窗 -->
+  <div id="modalBackdrop" class="backdrop"></div>
+  <div id="citationModal" class="modal" role="dialog" aria-modal="true" aria-labelledby="citeModalTitle" aria-hidden="true">
+    <header class="modal-head">
+      <div>
+        <h3 id="citeModalTitle" class="modal-title"></h3>
+        <p id="citeModalSub" class="modal-sub"></p>
+      </div>
+      <button id="btnCloseModal" class="icon-btn" type="button" aria-label="关闭">×</button>
+    </header>
+    <div id="citeModalBody" class="modal-body"></div>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <!-- INLINE_JS_PLACEHOLDER -->
+</body>
+</html>

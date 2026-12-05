@@ -1,0 +1,8 @@
+node_modules/
+materials/
+__pycache__/
+*.pyc
+.DS_Store
+# 本地密钥配置一律不入库
+*.local.*
+.env*
